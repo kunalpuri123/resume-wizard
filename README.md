@@ -1,4 +1,4 @@
-# Resume Wizard
+# Resume Wizard v2
 
 Paste a job description and get a one-page resume built from your profile and the projects your group shares. A FastAPI server runs the agents and serves the interface. Data lives in Supabase, or in a local SQLite file if no database is set. It is made for a small private group.
 
@@ -60,7 +60,26 @@ Code, not AI, fills in names, employers, job titles, dates, education, links and
 
 ## Settings
 
-Put these in a file named `.env` next to this README. It is never committed.
+Copy the server settings once from the project root. The example contains no credentials.
+
+```sh
+cp -n .env.example .env
+chmod 600 .env
+```
+
+Edit `.env` and restart the server. Keep the file private. Git and Docker exclude it.
+The Mac launcher prefers this file over the earlier installation's separate settings files.
+Existing shell variables take precedence. For an existing split configuration, set
+`WIZARD_ENV` to the main settings file and `WIZARD_DATABASE_ENV` to the database settings file.
+
+For an existing Supabase workspace, check that `wizard_data.resume_template.jobs`,
+`projects.owner_id`, `tailoring_sessions.title` and `tailoring_sessions.state` exist.
+Run `supabase/schema.sql` if those columns are missing. Skip the sample seed on a populated database.
+Open **Workspace details** after starting to confirm the storage provider.
+Profiles live in `wizard_data.resume_template`. The app manages profile passwords separately from Supabase Auth.
+The direct connection uses the three database settings below. API keys and the JWKS URL are optional.
+A partial Supabase configuration stops startup to prevent profiles from being saved to SQLite by mistake.
+For local SQLite, leave every Supabase setting blank.
 
 ```sh
 OPENROUTER_API_KEY=        # strong models from several companies, used first when set

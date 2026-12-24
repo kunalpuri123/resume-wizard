@@ -8,25 +8,13 @@ from datetime import datetime, timezone
 from functools import lru_cache
 from uuid import uuid4
 from pathlib import Path
-from dotenv import load_dotenv
+from .settings import load_settings
 from . import log
 
 ROOT = Path(__file__).resolve().parents[1]
-load_dotenv(os.getenv("WIZARD_ENV", ROOT / ".env"))
+login = load_settings(ROOT)
 DATA = Path(os.getenv("DATA_DIR", ROOT / ".data")).resolve()
 now = lambda: datetime.now(timezone.utc).isoformat()
-login = {
-    k: os.getenv(v)
-    for k, v in dict(
-        host="SUPABASE_DB_HOST",
-        user="SUPABASE_DB_USER",
-        password="SUPABASE_DB_PASSWORD",
-    ).items()
-}
-if any(login.values()) and not all(login.values()):
-    raise RuntimeError(
-        "Set SUPABASE_DB_HOST, SUPABASE_DB_USER and SUPABASE_DB_PASSWORD together, or leave all three blank."
-    )
 remote = all(login.values())
 lock = threading.RLock()
 log.setup(DATA / "logs")

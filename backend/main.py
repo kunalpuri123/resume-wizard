@@ -38,7 +38,9 @@ async def running(app):
         log.warn("", "some changes could not be saved before closing")
 
 
-app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=running)
+app = FastAPI(
+    version="2.0.0", docs_url=None, redoc_url=None, openapi_url=None, lifespan=running
+)
 password = os.getenv("APP_PASSWORD")
 newest = lambda: max(f.stat().st_mtime for f in (store.ROOT / "backend").glob("*.py"))
 running_code = newest()
@@ -206,7 +208,7 @@ def home(request: Request, fresh: bool = False):
 def show_log(request: Request, id: str = ""):
     """The latest log lines, for everything or for one resume. They hold no private details."""
     profiles.current(request)
-    return {"lines": log.tail(300, id), "file": str(log.path or "")}
+    return {"lines": log.tail(300, id), "file": "logs/app.log" if log.path else ""}
 
 
 # ---- Shared projects
