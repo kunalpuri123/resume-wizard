@@ -7,33 +7,7 @@
   "heading": 10,
   "title": 9.5,
   "rule": 0.5,
-  "layouts": [
-    {
-      "margin": 44.72,
-      "vertical": 33,
-      "body": 9.5,
-      "line": 1.14,
-      "gap": 3,
-      "section": 11,
-      "entry": 6
-    },
-    {
-      "margin": 38,
-      "vertical": 33,
-      "body": 9.5,
-      "line": 1.1,
-      "gap": 1.5,
-      "section": 7,
-      "entry": 4
-    },
-    {
-      "margin": 32.5,
-      "vertical": 32.5,
-      "body": 9,
-      "line": 1.065,
-      "gap": 0,
-      "section": 4,
-      "entry": 2
-    }
-  ]
+  "steps": 9,
+  "roomy": {"margin": 50, "vertical": 42, "body": 10, "line": 1.2, "gap": 4, "section": 14, "entry": 8},
+  "tight": {"margin": 34, "vertical": 32.5, "body": 9, "line": 1.05, "gap": 0, "section": 4.5, "entry": 2.5}
 }

@@ -1,369 +1,630 @@
-import unittest, tempfile, os, uuid, copy, io, zipfile
+"""The app from the outside: what a person can do, without AI."""
+
+import copy, io, unittest, uuid, zipfile
+from .setup import (
+    JD,
+    WORK,
+    agents,
+    call,
+    choice,
+    client,
+    done,
+    draft,
+    member,
+    skills,
+    start,
+    store,
+)
 from unittest.mock import patch
-from fastapi.testclient import TestClient
 from docx import Document
 from pypdf import PdfReader
 from pydantic import ValidationError
-
-temp = tempfile.TemporaryDirectory()
-os.environ.update(
-    DATA_DIR=temp.name,
-    WIZARD_ENV="/dev/null",
-    GEMINI_API_KEY="",
-    CHAT_URL="",
-    CHAT_KEY="",
-    SUPABASE_URL="",
-    DATABASE_URL="",
-    SUPABASE_SERVICE_ROLE_KEY="",
-    APP_PASSWORD="",
-)
-from backend import agents, render, llm, store
-from backend.main import app
-from backend.models import Project, JD
-
-client = TestClient(app)
-jd = "Backend Engineer\nRequired skills: Python, FastAPI, Docker, Redis. Preferred: Kubernetes, Kafka."
+from backend import render
+from backend.models import Project
 
 
-def post(path, body):
-    r = client.post("/api/" + path, json=body)
-    assert r.status_code == 200, r.text[:250]
-    return r.json()
-
-
-def start(profile=None):
-    a = post(
-        "sessions",
-        {"profile_id": profile or agents.seed["template"]["id"], "raw_jd_text": jd},
-    )
-    root = "sessions/" + a["thread_id"]
-    assert a["status"] == "hitl_1"
-    assert client.get("/api/" + root).json()["uq_agent_output"] == a["uq_agent_output"]
-    actual = a["uq_agent_output"]["jd_analysis"]
-    actual["ats_keywords"].append("Delivery")
-    a = post(
-        root + "/skills",
-        dict(
-            {
-                k: actual[k]
-                for k in ("ats_keywords", "must_have_skills", "nice_to_have_skills")
-            },
-            answers=["Example"],
-            confirmed=["Kubernetes"],
-        ),
-    )
-    assert a["status"] == "hitl_2"
-    return root, a
-
-
-def select(a):
-    return a["extraction_agent_output"]["projects"]
-
-
-def choice(action, items, **kw):
-    return (
-        dict(
-            action=action,
-            keep=[p["id"] for p in items],
-            excluded=[],
-            manual=[],
-            steering="Python",
-        )
-        | kw
-    )
-
-
-class Tests(unittest.TestCase):
-    def test_library(self):
-        with self.assertRaises(ValidationError):
-            Project(
-                **(agents.seed["projects"][0] | {"repo_url": "https://example.com"})
-            )
-        with self.assertRaises(ValidationError):
-            Project(
-                **(agents.seed["projects"][-1] | {"repo_url": "javascript:alert(1)"})
-            )
-        a = post(
-            "templates",
-            agents.seed["template"]
-            | {"id": str(uuid.uuid4()), "profile_name": "New user"},
-        )
-        client.headers["x-wizard-session"] = a["token"]
-        self.addCleanup(client.headers.pop, "x-wizard-session")
-        root, s = start(a["id"])
-        self.assertFalse(select(s))
-        self.assertEqual(len(s["extraction_agent_output"]["shortage_warning"]), 2)
-        self.assertEqual(
-            client.delete("/api/library/resume_template/" + a["id"]).status_code, 200
-        )
+class Library(unittest.TestCase):
+    def test_project_links(self):
+        for p, url in ((0, "https://example.com"), (-1, "javascript:alert(1)")):
+            with self.assertRaises(ValidationError):
+                Project(**(agents.seed["projects"][p] | {"repo_url": url}))
 
     def test_uploads(self):
         d = Document()
-        d.add_paragraph(jd)
-        buf = io.BytesIO()
-        d.save(buf)
-        pdf = render.fitz.open()
-        page = pdf.new_page()
-        page.insert_text((40, 60), jd)
-        for name, body in [
-            ("job.docx", buf.getvalue()),
-            ("job.txt", jd.encode()),
-            ("job.pdf", pdf.tobytes()),
-        ]:
-            result = client.post("/api/parse", files={"file": (name, body)})
-            self.assertIn("Backend Engineer", result.json()["text"])
+        d.add_paragraph(JD)
+        word = io.BytesIO()
+        d.save(word)
+        pdf = render.pymupdf.open()
+        pdf.new_page().insert_text((40, 60), JD)
+        c = client()
+        for name, body in (
+            ("a.docx", word.getvalue()),
+            ("a.txt", JD.encode()),
+            ("a.pdf", pdf.tobytes()),
+        ):
+            r = c.post("/api/parse", files={"file": (name, body)})
+            self.assertIn("Backend Engineer", r.json()["text"])
         self.assertEqual(
-            client.post(
-                "/api/parse", files={"file": ("bad.docx", b"not zip")}
-            ).status_code,
-            422,
+            c.post("/api/parse", files={"file": ("a.docx", b"no")}).status_code, 422
         )
 
-    def test_cycle_and_manual(self):
-        root, s = start()
-        group = select(s)
-        self.assertEqual(
-            [p["project_type"] for p in group], ["professional"] * 3 + ["personal"] * 2
-        )
-        s = post(root + "/projects", choice("replace", group[1:]))
-        self.assertTrue(all(p in select(s) for p in group[1:]))
-        self.assertNotIn(group[0], select(s))
-        s = post(root + "/projects", choice("repick", select(s)))
-        self.assertTrue(s["extraction_agent_output"]["shortage_warning"])
-        s = post(root + "/projects", choice("reset", []))
-        self.assertEqual(len(select(s)), 5)
-        manual = agents.seed["projects"][-1] | {
-            "id": str(uuid.uuid4()),
-            "project_name": "Manual project",
-        }
-        s = post(
-            root + "/projects",
-            choice("replace", select(s)[:4] + [manual], manual=[manual]),
-        )
-        self.assertIn("Manual project", [p["project_name"] for p in select(s)])
-        self.assertFalse(store.rows("projects", id=manual["id"]))
-
-    def test_export(self):
-        root, s = start()
-        s = post(root + "/projects", choice("draft", select(s)))
-        draft = s["draft_resume_json"]
-        self.assertEqual(s["proof"]["count"], 1)
-        self.assertIn("Kubernetes", draft["skills"]["Additional"])
-        self.assertIn("Kafka", [g["skill"] for g in s["gap_report"]])
-        self.assertNotIn("Kafka", str(draft))
-        self.assertEqual(len(s["proof"]["pages"][0]["fields"]), 17)
-        invalid = copy.deepcopy(draft)
-        invalid["skills"].pop("Languages")
-        self.assertEqual(
-            client.post("/api/" + root + "/edit", json={"draft": invalid}).status_code,
-            422,
-        )
-        for ext in ("docx", "pdf"):
-            r = client.post(
-                "/api/" + root + "/edit", json={"draft": draft, "action": ext}
-            )
-            self.assertEqual(r.status_code, 200)
-            if ext == "pdf":
-                doc = PdfReader(io.BytesIO(r.content))
-                self.assertEqual(len(doc.pages), 1)
-                text = doc.pages[0].extract_text()
-                self.assertIn("Alex Morgan", text)
-                self.assertNotIn("Kafka", text)
-                self.assertNotIn("Jambhulkar", text)
-                links = [a.get_object()["/A"]["/URI"] for a in doc.pages[0]["/Annots"]]
-                self.assertEqual(sum("github.com/example/" in u for u in links), 2)
-            else:
-                with zipfile.ZipFile(io.BytesIO(r.content)) as archive:
-                    self.assertEqual(
-                        archive.read("word/_rels/document.xml.rels").count(
-                            b"github.com/example/"
-                        ),
-                        2,
-                    )
-                    self.assertNotIn(b"{{", archive.read("word/document.xml"))
-        long = copy.deepcopy(draft)
-        long["entries"][0]["bullets"] = [
-            "Detailed technical experience with databases and backend services. " * 12
-        ] * 8
-        edited = post(root + "/edit", {"draft": long})
-        self.assertGreater(edited["proof"]["count"], 1)
-        for ext in ("pdf", "docx"):
-            self.assertEqual(
-                client.post(
-                    "/api/" + root + "/edit", json={"draft": long, "action": ext}
-                ).status_code,
-                409,
-            )
-        self.assertEqual(
-            post(root + "/edit", {"draft": draft, "action": "fit"})["proof"]["count"], 1
-        )
-
-    def test_shared_hub_and_private_profiles(self):
-        alice, bob = TestClient(app), TestClient(app)
-        shared = post(
-            "projects",
-            agents.seed["projects"][0]
-            | {"id": str(uuid.uuid4()), "project_name": "Team search"},
-        )
-        self.addCleanup(store.remove, "projects", shared["id"])
-        results = []
-        for person, name, title in [
-            (alice, "Alice", "API Engineer"),
-            (bob, "Bob", "Cloud Engineer"),
-        ]:
-            template = copy.deepcopy(agents.seed["template"])
-            template.pop("id")
-            template["personal_info"].update(
-                full_name=name, email=name + "@example.org"
-            )
-            template.update(
-                profile_name=name,
-                password="testing-" + name,
-                employment={
-                    shared["id"]: {"role_title": title, "start_date": "Jan 2023"}
-                },
-            )
-            login = person.post("/api/templates", json=template).json()
-            self.addCleanup(store.remove, "resume_template", login["id"])
-            person.headers.update({"x-wizard-session": login["token"]})
-            home = person.get("/api/home").json()
-            self.assertEqual(len(home["templates"]), 1)
-            self.assertNotIn("password_hash", str(home))
-            self.assertEqual(home["templates"][0]["personal_info"]["full_name"], name)
-            self.assertIn(shared, home["projects"])
-            self.assertEqual(home["sessions"], [])
-            a = person.post(
-                "/api/sessions", json={"profile_id": login["id"], "raw_jd_text": jd}
-            ).json()
-            self.assertNotIn("password_hash", str(a))
-            root = "/api/sessions/" + a["thread_id"]
-            body = {
-                k: a["uq_agent_output"]["jd_analysis"][k]
-                for k in ["must_have_skills", "nice_to_have_skills", "ats_keywords"]
-            }
-            group = select(
-                person.post(
-                    root + "/skills", json=dict(body, answers=[], confirmed=[])
-                ).json()
-            )
-            self.assertEqual([p["id"] for p in group], [shared["id"]])
-            self.assertEqual(group[0]["role_title"], title)
-            proof = person.post(root + "/projects", json=choice("draft", group)).json()
-            download = person.post(
-                root + "/edit",
-                json={"action": "pdf", "draft": proof["draft_resume_json"]},
-            )
-            text = PdfReader(io.BytesIO(download.content)).pages[0].extract_text()
-            self.assertIn(name, text)
-            self.assertIn(title, text)
-            results.append((root, login["id"], proof))
-        root, owner, doc = results[0]
-        store.meter(
-            doc["thread_id"], "Test", "demo", (100, 0, 25, 0), [0.25, 0.025, 1.5]
-        )
-        self.assertEqual(bob.get(root).status_code, 403)
-        self.assertEqual(
-            bob.post(
-                root + "/edit",
-                json={"action": "pdf", "draft": doc["draft_resume_json"]},
-            ).status_code,
-            403,
-        )
-        self.assertEqual(
-            bob.post("/api/templates", json=doc["template"]).status_code, 403
-        )
-        self.assertEqual(
-            bob.delete("/api/library/resume_template/" + owner).status_code, 403
-        )
-        self.assertEqual(
-            bob.post(
-                "/api/sessions", json={"profile_id": owner, "raw_jd_text": jd}
-            ).status_code,
-            403,
-        )
-        self.assertEqual(
-            bob.get("/api/home").json()["sessions"][0]["usage"]["input_tokens"], 0
-        )
-        self.assertEqual(
-            alice.get("/api/home").json()["sessions"][0]["usage"]["input_tokens"], 100
-        )
-        self.assertNotIn("Alice@example.org", bob.get("/api/home").text)
-        self.assertEqual(
-            bob.post(
-                "/api/profiles/open", json={"profile_id": owner, "password": "wrong"}
-            ).status_code,
-            403,
-        )
-        bob.post("/api/projects", json=shared | {"project_name": "New team search"})
-        self.assertIn("New team search", alice.get("/api/home").text)
-        self.assertEqual(
-            select(alice.get(root).json())[0]["project_name"], "Team search"
-        )
-        alice.post("/api/profiles/close", json={})
-        self.assertEqual(alice.get(root).status_code, 401)
-        new = alice.post(
-            "/api/profiles/open",
-            json={"profile_id": owner, "password": "testing-Alice"},
-        ).json()
-        alice.headers["x-wizard-session"] = new["token"]
-        self.assertEqual(alice.get(root).status_code, 200)
-
-    def test_legacy_session(self):
-        root, _ = start()
-        tid = root.split("/")[-1]
-        original = store.rows("tailoring_sessions", thread_id=tid)[0]
-        legacy = original.copy()
-        legacy.pop("profile_id")
-        store.put("tailoring_sessions", legacy)
+    def test_only_the_owner_changes_a_shared_project(self):
+        call(client(), "projects", WORK, 403)
+        ann, ann_id = member("Ann Lee")
+        bob, _ = member("Bob Ray")
+        p = call(ann, "projects", WORK)
+        self.addCleanup(store.remove, "projects", p["id"])
+        self.assertEqual(p["owner_id"], ann_id)
+        call(bob, "projects", p | {"project_name": "Mine now"}, 403)
+        call(bob, "library/projects/" + p["id"], status=403, method="DELETE")
+        call(client(), "library/projects/" + p["id"], status=403, method="DELETE")
         self.assertIn(
-            tid, [s["id"] for s in client.get("/api/home").json()["sessions"]]
+            "Order search", [x["project_name"] for x in call(bob, "home")["projects"]]
         )
-        self.assertEqual(store.rows("tailoring_sessions", thread_id=tid)[0], original)
+        call(ann, "projects", p | {"project_name": "Order finder"})
+        self.assertEqual(
+            call(ann, "library/projects/" + p["id"], method="DELETE"), {"ok": True}
+        )
 
-    def test_meter(self):
-        class Response:
-            def __init__(self, text):
-                self.text = text
+    def test_work_projects_file_themselves_under_a_job(self):
+        # The third project closes the gap between the first two, so they become one job.
+        ann, _ = member("Ann Jobs")
+        spans = [
+            ("Apr 2024", "Present"),
+            ("Jan 2023", "Jun 2023"),
+            ("Jul 2023", "Mar 2024"),
+            ("Jan 2019", "Feb 2019"),
+        ]
+        ids = []
+        for a, b in spans:
+            p = WORK | {"id": str(uuid.uuid4()), "start_date": a, "end_date": b}
+            ids.append(call(ann, "projects", p)["id"])
+            self.addCleanup(store.remove, "projects", ids[-1])
+        me = call(ann, "home")["templates"][0]
+        self.assertEqual(
+            [(j["start_date"], j["end_date"]) for j in me["jobs"]],
+            [("Jan 2023", "Present"), ("Jan 2019", "Feb 2019")],
+        )
+        links = [me["employment"][i]["job_id"] for i in ids]
+        self.assertEqual(links, [me["jobs"][0]["id"]] * 3 + [me["jobs"][1]["id"]])
 
-            def raise_for_status(self):
-                pass
+    def test_github_import_reads_the_readme(self):
+        ann, _ = member("Ann Git")
+        call(client(), "repos/someone", status=403)
+        repo = dict(
+            name="tool",
+            full_name="a/tool",
+            html_url="https://github.com/a/tool",
+            description="cli",
+            fork=False,
+            language="Go",
+            topics=["cli"],
+        )
+        readme = "# Tool\n\n[![x](y)](z)\n\nA command line tool that copies large folders between machines and resumes after a dropped connection.\n"
+        import base64
+
+        class R:
+            status_code = 200
+
+            def __init__(self, data):
+                self.data = data
 
             def json(self):
-                return {
-                    "usageMetadata": dict(
-                        promptTokenCount=120,
-                        cachedContentTokenCount=20,
-                        candidatesTokenCount=30,
-                        thoughtsTokenCount=10,
-                    ),
-                    "candidates": [{"content": {"parts": [{"text": self.text}]}}],
-                }
+                return self.data
 
-        result = JD(
-            role_title="Engineer",
-            seniority_level="",
-            location_constraint="",
-            must_have_skills=[],
-            nice_to_have_skills=[],
-            ats_keywords=[],
+        def get(url, **_):
+            if url.endswith("/readme"):
+                return R({"content": base64.b64encode(readme.encode()).decode()})
+            return R(
+                [repo]
+                if "users/" in url
+                else {"Go": 9}
+                if url.endswith("languages")
+                else repo
+            )
+
+        with patch("backend.main.httpx.get", get):
+            self.assertEqual(call(ann, "repos/someone")[0]["name"], "a/tool")
+            self.assertEqual(
+                call(ann, "repos", {"names": ["a/tool"]}), {"added": 1, "empty": []}
+            )
+        p = next(
+            p
+            for p in call(ann, "home")["projects"]
+            if p["repo_url"] == repo["html_url"]
         )
-        tid = str(uuid.uuid4())
-        with (
-            patch.object(
-                llm.client,
-                "post",
-                side_effect=[Response("invalid"), Response(result.model_dump_json())],
+        self.addCleanup(store.remove, "projects", p["id"])
+        self.assertIn("resumes after a dropped connection", p["description"])
+
+
+class Updates(unittest.TestCase):
+    def test_browsers_check_for_a_newer_page(self):
+        c = client()
+        self.assertEqual(c.get("/").headers["cache-control"], "no-cache")
+        self.assertEqual(c.get("/api/home").headers["cache-control"], "no-store")
+        script = c.get("/_next/static/any.js").headers["cache-control"]
+        self.assertIn("immutable", script)
+
+    def test_an_update_asks_for_a_restart(self):
+        self.assertFalse(call(client(), "home")["stale"])
+        with patch("backend.main.running_code", 0):
+            self.assertTrue(call(client(), "home")["stale"])
+
+
+def job(company, role, start, end):
+    return dict(company_name=company, role_title=role, start_date=start, end_date=end)
+
+
+class Teammates(unittest.TestCase):
+    """The hub is shared: everyone can read and use every project, with no extra steps."""
+
+    JOBS = [
+        job("Core Labs", "Junior Engineer", "Jan 2020", "Apr 2023"),
+        job("Bolt", "API Engineer", "May 2023", "Present"),
+    ]
+
+    def page(self, c, root, s):
+        r = call(c, root + "/edit", dict(draft=s["draft"], action="pdf"))
+        return PdfReader(io.BytesIO(r.content)).pages[0].extract_text()
+
+    def shared(self):
+        ann, ann_id = member("Ann " + uuid.uuid4().hex[:6])
+        p = call(ann, "projects", WORK)
+        self.addCleanup(store.remove, "projects", p["id"])
+        return p, ann_id
+
+    def test_a_teammates_work_project_goes_under_my_latest_job(self):
+        p, ann_id = self.shared()
+        bob, bob_id = member("Bob User", jobs=self.JOBS)
+        seen = next(x for x in call(bob, "home")["projects"] if x["id"] == p["id"])
+        self.assertEqual(
+            (seen["description"], seen["impact"], seen["owner_id"]),
+            (WORK["description"], WORK["impact"], ann_id),
+        )
+        for mode in ("guided", "instant"):
+            with self.subTest(mode=mode):
+                root, s = start(bob, bob_id, mode=mode)
+                if mode == "guided":
+                    self.assertTrue(
+                        [n for n in s["needs"] if n["shown"]], "counts as proof"
+                    )
+                    s = done(bob, call(bob, root + "/skills", skills(s)))
+                    s = done(
+                        bob, call(bob, root + "/projects", choice("draft", s["picks"]))
+                    )
+                pick = next(x for x in s["picks"] if x["id"] == p["id"])
+                self.assertEqual(
+                    (
+                        s["step"],
+                        pick["company_name"],
+                        pick["guessed"],
+                        pick["owner_id"],
+                    ),
+                    (3, "Bolt", True, ann_id),
+                )
+                text = self.page(bob, root, s)
+                self.assertIn("BOLT", text)
+                self.assertNotIn("ACME", text)
+
+    def test_skills_of_my_own_projects_count_even_when_not_chosen(self):
+        p, _ = self.shared()
+        dan, dan_id = member("Dan Own", jobs=self.JOBS, base_skills={"A": ["Excel"]})
+        mine = call(
+            dan,
+            "projects",
+            WORK
+            | dict(project_name="Queue", tech_stack=["Kafka", "Docker"], impact=None),
+        )
+        self.addCleanup(store.remove, "projects", mine["id"])
+        root, s = start(dan, dan_id)
+        s = done(dan, call(dan, root + "/skills", skills(s)))
+        # Only the teammate's project goes on the page. Its tools count, and so do mine.
+        only = [x for x in s["picks"] if x["id"] == p["id"]]
+        s = done(dan, call(dan, root + "/projects", choice("draft", only)))
+        self.assertTrue({"Python", "Kafka", "Docker"} <= set(s["allowed"]))
+        self.assertNotIn("Kubernetes", s["allowed"])
+
+    def test_the_job_can_be_changed(self):
+        p, _ = self.shared()
+        bob, bob_id = member("Bob Change", jobs=self.JOBS)
+        old = call(bob, "home")["templates"][0]["jobs"][0]["id"]
+        root, s = start(bob, bob_id)
+        s = done(bob, call(bob, root + "/skills", skills(s)))
+        call(bob, "roles", dict(project_id=p["id"], job_id=str(uuid.uuid4())), 422)
+        call(bob, "roles", dict(project_id=p["id"], job_id=old, part="I did ranking."))
+        s = call(bob, root + "/projects", choice("save", s["picks"]))
+        pick = next(x for x in s["picks"] if x["id"] == p["id"])
+        self.assertEqual(
+            (pick["company_name"], pick["guessed"], pick["part"]),
+            ("Core Labs", False, "I did ranking."),
+        )
+
+    def test_without_a_job_it_is_listed_under_projects(self):
+        p, _ = self.shared()
+        cat, cat_id = member("Cat New")
+        root, s = start(cat, cat_id, mode="instant")
+        self.assertIn(p["id"], [x["id"] for x in s["picks"]])
+        text = self.page(cat, root, s)
+        self.assertNotIn("ACME", text)
+        self.assertNotIn("WORK EXPERIENCE", text)
+        self.assertLess(text.index("PROJECTS"), text.index("Order search"))
+
+    def test_profiles_are_private(self):
+        ann, ann_id = member("Ann Private", "a-long-password")
+        bob, _ = member("Bob Private")
+        root, s = start(ann, ann_id)
+        self.assertNotIn("password_hash", str(call(ann, "home")) + str(s))
+        call(bob, root, status=403)
+        call(bob, root, status=403, method="DELETE")
+        call(bob, root + "/skills", skills(s), 403)
+        call(bob, "sessions", dict(profile_id=ann_id, raw_jd_text=JD), 403)
+        call(bob, "library/resume_template/" + ann_id, status=403, method="DELETE")
+        call(bob, "profiles/open", dict(profile_id=ann_id, password="wrong"), 403)
+        self.assertNotIn("ann@example.org", str(call(bob, "home")))
+        call(ann, "profiles/close", {})
+        call(ann, root, status=401)
+        again = call(
+            ann, "profiles/open", dict(profile_id=ann_id, password="a-long-password")
+        )
+        ann.headers["x-wizard-session"] = again["token"]
+        call(ann, root)
+
+
+class Flow(unittest.TestCase):
+    def test_every_step_can_be_reopened(self):
+        c = client()
+        root, s = draft(c, confirm=["Kubernetes"])
+        self.assertEqual((s["step"], s["status"]), (3, "hitl_3"))
+        first = s["draft"]["summary"]
+        s = done(
+            c,
+            call(
+                c, root + "/skills", skills(s, ["Kafka"], job_title="Platform Engineer")
             ),
-            patch.object(llm, "rates", [0.25, 0.025, 1.5]),
-            self.assertLogs("uvicorn.error", level="INFO") as logs,
-        ):
-            self.assertEqual(llm.ask(tid, "Test", "Analyze", {}, JD), result)
-        u = store.usage(tid)
-        self.assertEqual(u["input_tokens"], 240)
-        self.assertEqual(u["output_tokens"], 80)
-        self.assertAlmostEqual(u["cost_usd"], 0.000171)
-        self.assertIn("resume_total", logs.output[-1])
-        self.assertEqual(len(logs.output), 2)
+        )
+        self.assertEqual((s["step"], s["job"]["title"]), (3, "Platform Engineer"))
+        s = done(c, call(c, root + "/projects", choice("draft", s["picks"][1:])))
+        self.assertEqual(len(s["draft"]["entries"]), 4)
+        self.assertIn("Kafka", str(s["draft"]["skills"]))
+        s = call(c, f"{root}/restore/{s['versions'][-1]['id']}", {})
+        self.assertEqual(
+            (len(s["draft"]["entries"]), s["draft"]["summary"]), (5, first)
+        )
+        s = done(
+            c,
+            call(
+                c,
+                root + "/job",
+                dict(raw_jd_text="Data Engineer\nRequired: SQL, Python"),
+            ),
+        )
+        self.assertEqual(
+            (s["step"], [n["phrase"] for n in s["needs"]]), (1, ["Python", "SQL"])
+        )
+        self.assertTrue(s["versions"])
+
+    def test_delete(self):
+        c = client()
+        root, _ = draft(c)
+        id = root.split("/")[1]
+        store.meter(id, "Test", "demo", (100, 0, 25, 0), (0.25, 0.025, 1.5))
+        call(c, root, method="DELETE")
+        call(c, root, status=404)
+        self.assertFalse(store.rows("usage_events", thread_id=id))
+        self.assertNotIn(id, str(call(c, "home")["sessions"]))
+
+    def test_deleting_a_profile_deletes_its_resumes(self):
+        ann, ann_id = member("Ann Leaves")
+        root, _ = start(ann, ann_id)
+        call(ann, "library/resume_template/" + ann_id, method="DELETE")
+        self.assertFalse(store.rows("tailoring_sessions", id=root.split("/")[1]))
+
+    def test_choosing_projects(self):
+        c = client()
+        root, s = start(c)
+        s = done(c, call(c, root + "/skills", skills(s)))
+        first = s["picks"]
+        self.assertEqual(
+            [p["project_type"] for p in first], ["professional"] * 3 + ["personal"] * 2
+        )
+        s = done(
+            c,
+            call(
+                c,
+                root + "/projects",
+                choice("replace", first[1:], excluded=[first[0]["id"]]),
+            ),
+        )
+        self.assertTrue({p["id"] for p in first[1:]} <= {p["id"] for p in s["picks"]})
+        self.assertNotIn(first[0]["id"], [p["id"] for p in s["picks"]])
+        s = done(c, call(c, root + "/projects", choice("reset", [])))
+        self.assertEqual([p["id"] for p in s["picks"]], [p["id"] for p in first])
+        own = agents.seed["projects"][-1] | {
+            "id": str(uuid.uuid4()),
+            "project_name": "Just for this resume",
+        }
+        s = call(c, root + "/projects", choice("save", first[:4] + [own], manual=[own]))
+        self.assertIn("Just for this resume", [p["project_name"] for p in s["picks"]])
+        self.assertFalse(store.rows("projects", id=own["id"]))
+
+    def test_guidance_moves_matching_projects_up(self):
+        c = client()
+        root, s = start(c)
+        s = done(c, call(c, root + "/skills", skills(s)))
+        fits = lambda s: {o["id"]: o["fit"] for o in s["options"]}
+        before = fits(s)
+        s = done(
+            c,
+            call(
+                c,
+                root + "/projects",
+                choice("reset", [], steering="focus on the projects with Grafana"),
+            ),
+        )
+        grafana = next(
+            p["id"] for p in agents.seed["projects"] if "Grafana" in p["tech_stack"]
+        )
+        changed = {i for i, f in fits(s).items() if f != before[i]}
+        self.assertTrue(changed <= {grafana})
+
+    def test_no_padding_when_nothing_fits(self):
+        c = client()
+        root, s = start(c, jd="Pastry Chef\nRequired: Excel, Tableau")
+        s = done(c, call(c, root + "/skills", skills(s)))
+        self.assertEqual(s["picks"], [])
+        self.assertIn("No work project in the hub", s["warnings"][0])
+
+    def test_old_resumes_still_open(self):
+        c = client()
+        id = str(uuid.uuid4())
+        store.put(
+            "tailoring_sessions",
+            dict(
+                id=id,
+                thread_id=id,
+                profile_id=agents.seed["template"]["id"],
+                raw_jd_text=JD,
+                status="hitl_3",
+                title="Old",
+                created_at=store.now(),
+                updated_at=store.now(),
+            ),
+        )
+        s = call(c, "sessions/" + id)
+        self.assertEqual((s["step"], s["raw_jd_text"]), (0, JD))
+        self.assertIn("earlier version", s["notice"])
+        self.assertEqual(
+            done(c, call(c, f"sessions/{id}/job", dict(raw_jd_text=JD)))["step"], 1
+        )
+
+    def test_contact_line_never_blocks(self):
+        ann, ann_id = member("Ann Long")
+        t = call(ann, "home")["templates"][0]
+        t["personal_info"] |= dict(
+            location="Pune, Maharashtra, India, open to relocation anywhere in India or abroad",
+            portfolio="https://example.com",
+            x="https://x.com/a",
+            linkedin="https://linkedin.com/in/a",
+        )
+        ann.headers["x-wizard-session"] = call(ann, "templates", t)["token"]
+        p = call(ann, "projects", WORK)
+        self.addCleanup(store.remove, "projects", p["id"])
+        _, s = draft(ann, ann_id)
+        self.assertEqual((s["step"], s["proof"]["count"]), (3, 1))
+
+
+class Page(unittest.TestCase):
+    def export(self, c, root, d, kind):
+        return call(c, root + "/edit", dict(draft=d, action=kind)).content
+
+    def test_exports(self):
+        c = client()
+        root, s = draft(c, confirm=["Kubernetes"])
+        d = s["draft"]
+        self.assertTrue(
+            all(f["ok"] for f in s["report"]["files"]), s["report"]["files"]
+        )
+        pdf = PdfReader(io.BytesIO(self.export(c, root, d, "pdf")))
+        self.assertEqual(len(pdf.pages), 1)
+        page = pdf.pages[0]
+        text = page.extract_text()
+        for want in ("Alex Morgan", "WORK EXPERIENCE", "Kubernetes", "–"):
+            self.assertIn(want, text)
+        self.assertNotIn("Kafka", text)
+        # Text inside a form object is invisible to some hiring systems.
+        self.assertFalse(page["/Resources"].get("/XObject"))
+        links = [a.get_object()["/A"]["/URI"] for a in page["/Annots"]]
+        self.assertEqual(sum("github.com/example/" in u for u in links), 2)
+        with zipfile.ZipFile(io.BytesIO(self.export(c, root, d, "docx"))) as z:
+            self.assertEqual(
+                z.read("word/_rels/document.xml.rels").count(b"github.com/example/"), 2
+            )
+            self.assertNotIn(b"{{", z.read("word/document.xml"))
+
+    def test_work_history_reads_newest_first(self):
+        jobs = render.jobs(
+            [
+                dict(x, project_type="professional")
+                for x in (
+                    job("Acme", "Engineer", "Jan 2024", "Jul 2024"),
+                    job("Bolt", "Lead", "Mar 2026", "Present"),
+                    job("Acme", "Engineer", "Aug 2024", "Mar 2025"),
+                    job("Acme", "Engineer", "Jan 2019", "Mar 2020"),
+                )
+            ]
+        )
+        self.assertEqual(
+            [(j["company"], j["start"], j["end"], len(j["items"])) for j in jobs],
+            [
+                ("Bolt", "Mar 2026", "Present", 1),
+                ("Acme", "Jan 2024", "Mar 2025", 2),
+                ("Acme", "Jan 2019", "Mar 2020", 1),
+            ],
+        )
+
+    def test_school_years_come_off_once_there_is_a_degree(self):
+        school = lambda degree: dict(school="S " + degree, degree=degree)
+        entries = [
+            school(x)
+            for x in (
+                "B-Tech in Information Technology (9.9 GPA)",
+                "Diploma in Information Technology with 90%",
+                "Passed 10th with 76.7%",
+                "12th, Science",
+                "Class X, CBSE",
+                "Intermediate (10+2)",
+            )
+        ]
+        left = lambda e: [x["degree"][:6] for x in render.education({"education": e})]
+        self.assertEqual(left(entries), ["B-Tech", "Diplom"])
+        me = agents.seed["template"] | {
+            "education": [e | {"location": "", "date": ""} for e in entries]
+        }
+        rows = render.page_rows(me, [], dict(summary="x", entries=[], skills=[]))
+        page = str([r["text"] for r in rows])
+        self.assertIn("B-Tech", page)
+        self.assertNotIn("10th", page)
+        self.assertEqual(len(left(entries[1:])), 5)
+        for degree in ("Bachelor of Science", "M.Sc. Physics", "MBA", "PhD", "B.E."):
+            self.assertEqual(len(left([school(degree), entries[2]])), 1, degree)
+
+    def test_an_added_skill_lands_in_a_fitting_group(self):
+        c = client()
+        root, s = draft(c)
+        for skill in ("Consulting", "consulting"):
+            s = call(
+                c,
+                root + "/edit",
+                dict(draft=s["draft"], action="skill", request=skill),
+            )
+        groups = {g["name"]: g["items"] for g in s["draft"]["skills"]}
+        self.assertEqual(groups["Consulting and Domain"], ["Consulting"])
+
+    def test_edits_stay_on_one_page(self):
+        c = client()
+        root, s = draft(c)
+        d = copy.deepcopy(s["draft"])
+        d["skills"][0]["items"] += [f"Tool number {i}" for i in range(30)]
+        s = call(c, root + "/edit", dict(draft=d))
+        self.assertEqual(s["proof"]["count"], 1)
+        # A base skill can be left off this resume.
+        d["skills"] = [dict(name="Languages", items=["Python"])]
+        s = call(c, root + "/edit", dict(draft=d))
+        self.assertEqual(s["draft"]["skills"], d["skills"])
+        self.assertGreater(s["proof"]["filled"], 85)
+
+    def test_the_fast_page_can_be_used_like_the_final_one(self):
+        c = client()
+        _, s = draft(c)
+        s = store.load_resume(s["id"])
+        fast, final = (
+            f(s, s["draft"], s["level"]) for f in (render.quick, render.proof)
+        )
+        self.assertTrue(fast["quick"])
+        self.assertEqual((fast["count"], final["count"]), (1, 1))
+        spots = [
+            {f["path"]: f["value"] for f in x["pages"][0]["fields"]}
+            for x in (fast, final)
+        ]
+        self.assertEqual(*spots)
+        links = [[a["url"] for a in x["pages"][0]["links"]] for x in (fast, final)]
+        self.assertEqual(*links)
+        self.assertLessEqual(abs(fast["filled"] - final["filled"]), 1)
+
+    def test_an_edit_is_confirmed_only_while_it_is_the_newest(self):
+        c = client()
+        root, s = draft(c)
+        first = call(c, root + "/edit", dict(draft=s["draft"] | {"summary": "One."}))
+        second = call(c, root + "/edit", dict(draft=s["draft"] | {"summary": "Two."}))
+        self.assertGreater(second["rev"], first["rev"])
+        self.assertEqual(
+            call(c, f"{root}/page?rev={first['rev']}"), {"rev": second["rev"]}
+        )
+        sure = call(c, f"{root}/page?rev={second['rev']}")
+        self.assertTrue(all(f["ok"] for f in sure["files"]), sure["files"])
+        self.assertIn("Two.", [f["value"] for f in sure["proof"]["pages"][0]["fields"]])
+        # Downloading what is on the page already isn't a change.
+        self.export(c, root, second["draft"], "pdf")
+        self.assertEqual(call(c, root)["rev"], second["rev"])
+
+    def test_an_edit_during_the_confirmation_wins(self):
+        c = client()
+        root, s = draft(c)
+        first = call(c, root + "/edit", dict(draft=s["draft"] | {"summary": "One."}))
+        real = render.respace
+
+        def meanwhile(*args):
+            # LibreOffice is still busy with "One." when the next change comes in.
+            with patch.object(render, "respace", real):
+                call(c, root + "/edit", dict(draft=s["draft"] | {"summary": "Two."}))
+            return real(*args)
+
+        with patch.object(render, "respace", meanwhile):
+            late = call(c, f"{root}/page?rev={first['rev']}")
+        self.assertEqual(set(late), {"rev"})
+        now = call(c, root)
+        self.assertEqual((now["draft"]["summary"], now["rev"]), ("Two.", late["rev"]))
+
+    def test_overflow_is_explained_and_fixed(self):
+        c = client()
+        root, s = draft(c)
+        d = copy.deepcopy(s["draft"])
+        for e in d["entries"]:
+            e["bullets"] = [
+                f"Bullet {i}: "
+                + "detailed technical work with databases and backend services " * 3
+                for i in range(8)
+            ]
+        s = call(c, root + "/edit", dict(draft=d))
+        self.assertGreater(s["proof"]["count"], 1)
+        for kind in ("pdf", "docx"):
+            call(c, root + "/edit", dict(draft=d, action=kind), 409)
+        s = call(c, root + "/edit", dict(draft=d, action="fit"))
+        self.assertEqual(s["proof"]["count"], 1)
+        self.assertTrue(s["dropped"])
+        self.assertTrue(all(e["bullets"] for e in s["draft"]["entries"]))
+
+    def test_characters_survive(self):
+        c = client()
+        root, s = draft(c)
+        d = s["draft"] | {
+            "summary": "Saved 12% – measured across two years • cut cost → by half"
+        }
+        text = (
+            PdfReader(io.BytesIO(self.export(c, root, d, "pdf")))
+            .pages[0]
+            .extract_text()
+        )
+        self.assertIn("12% – measured", text)
+
+    @unittest.skipUnless(
+        __import__("os").path.exists("/Applications/LibreOffice.app")
+        or __import__("shutil").which("soffice"),
+        "needs LibreOffice",
+    )
+    def test_word_and_pdf_agree(self):
+        c = client()
+        with patch.dict("os.environ", SOFFICE=""):
+            root, s = draft(c)
+            self.assertEqual(s["proof"]["engine"], "LibreOffice")
+            self.assertEqual(s["proof"]["count"], 1)
+            self.assertTrue(
+                all(f["ok"] for f in s["report"]["files"]), s["report"]["files"]
+            )
+            # An edit shows at once, on a page that LibreOffice then confirms.
+            d = s["draft"] | {"summary": "Changed, and " * 9 + "seen right away."}
+            fast = call(c, root + "/edit", dict(draft=d))
+            self.assertTrue(fast["proof"]["quick"])
+            sure = call(c, f"{root}/page?rev={fast['rev']}")["proof"]
+            self.assertEqual(sure["engine"], "LibreOffice")
+            self.assertEqual(sure["count"], fast["proof"]["count"])
+            self.assertLessEqual(abs(sure["filled"] - fast["proof"]["filled"]), 1)
+            place = lambda p: {
+                f["path"]: f["rect"][:2] for f in p["pages"][0]["fields"]
+            }
+            for path, at in place(sure).items():
+                for a, b in zip(at, place(fast["proof"])[path]):
+                    self.assertLess(abs(a - b), 0.4, path)
 
 
 if __name__ == "__main__":

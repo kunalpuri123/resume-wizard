@@ -6,14 +6,13 @@ import {
   Download,
   UserRound,
   Folder,
-  Check,
   X,
 } from "lucide-react";
-import { api, Obj, Modal, split } from "./common";
+import { api, Obj, Modal, same, split } from "./common";
 const captions: Obj = {
   project_name: "Project name",
   description: "Description",
-  impact: "Impact or metric",
+  impact: "Result",
   tech_stack: "Tech stack",
   company_name: "Company",
   role_title: "Role",
@@ -45,12 +44,18 @@ function field(
 ) {
   const props = {
     className: "field",
+    maxLength: k === "base_summary" ? 1000 : undefined,
     required,
     value: value || "",
     onChange: (e: any) => update(e.target.value),
     placeholder: (
       {
         tech_stack: "Comma-separated",
+        description:
+          "What it does and how it works, how you tested and released it, who uses it and who you worked with",
+        impact: "What came of it, with a number if you have one",
+        company_name: "Acme",
+        role_title: "Backend Engineer",
         start_date: "Jan 2023",
         end_date: "Present",
         values: "Comma-separated items",
@@ -62,7 +67,7 @@ function field(
       {captions[k]}
       {required ? " *" : ""}
       {["description", "base_summary", "impact", "values"].includes(k) ? (
-        <textarea {...props} />
+        <textarea {...props} rows={k === "description" ? 7 : undefined} />
       ) : (
         <input
           {...props}
@@ -78,7 +83,138 @@ function field(
     </label>
   );
 }
-export function ProjectForm({ project, type, submit, children }: Obj) {
+const facts = ["company_name", "role_title", "start_date", "end_date"];
+/** Words a project gives the writer to work with. Below 60 its bullets come out short. */
+export const said = (p: Obj) =>
+  `${p.description || ""} ${p.impact || ""}`.split(/\s+/).filter(Boolean)
+    .length;
+export const jobLine = (j: Obj) =>
+  [
+    [j.role_title, j.company_name].filter(Boolean).join(" at "),
+    [j.start_date, j.end_date].filter(Boolean).join(" – "),
+  ]
+    .filter(Boolean)
+    .join(" · ");
+/** Pick one of my jobs, or describe a new one. 'fallback' names what happens without a choice. */
+function JobPicker({
+  jobs,
+  value,
+  set,
+  isNew,
+  setNew,
+  draft,
+  setDraft,
+  fallback,
+}: Obj) {
+  return (
+    <>
+      <label>
+        {fallback
+          ? "Which job should it go under?"
+          : "Which of your jobs was this in? *"}
+        <select
+          className="field"
+          required={!fallback}
+          value={isNew ? "new" : value}
+          onChange={(e) => {
+            setNew(e.target.value === "new");
+            set(e.target.value === "new" ? "" : e.target.value);
+          }}
+        >
+          <option value="" disabled={!fallback}>
+            {fallback || "Choose a job"}
+          </option>
+          {jobs.map((j: Obj) => (
+            <option key={j.id} value={j.id}>
+              {jobLine(j)}
+            </option>
+          ))}
+          <option value="new">Another job…</option>
+        </select>
+      </label>
+      {isNew && (
+        <div className="grid sm:grid-cols-2 gap-3">
+          {facts.map((k) =>
+            field(
+              k,
+              draft[k],
+              (v) => setDraft({ ...draft, [k]: v }),
+              !k.endsWith("date"),
+            ),
+          )}
+        </div>
+      )}
+    </>
+  );
+}
+/** Which of my jobs a shared work project goes under. Optional: the default is my latest job. */
+export function JobForm({ project, owner, profile, submit }: Obj) {
+  const link = profile.employment?.[project.id] || {},
+    jobs = profile.jobs || [];
+  const [job, setJob] = useState(link.job_id || ""),
+    [isNew, setNew] = useState(!jobs.length),
+    [draft, setDraft] = useState<Obj>({}),
+    [part, setPart] = useState(link.part || "");
+  return (
+    <form
+      className="stack"
+      onSubmit={(e) => {
+        e.preventDefault();
+        submit({
+          project_id: project.id,
+          part,
+          ...(isNew ? { job: draft } : { job_id: job }),
+        });
+      }}
+    >
+      <p>
+        On your resume it goes under one of your own jobs
+        {owner && `, never under ${owner}'s employer`}.
+        {owner && ` The app keeps showing that it came from ${owner}.`}
+      </p>
+      <JobPicker
+        jobs={jobs}
+        value={job}
+        set={setJob}
+        isNew={isNew}
+        setNew={setNew}
+        draft={draft}
+        setDraft={setDraft}
+        fallback="My most recent job (default)"
+      />
+      <label>
+        What did you do on it? (optional)
+        <textarea
+          className="field"
+          maxLength={600}
+          placeholder="I built the retrieval part and wrote its tests"
+          value={part}
+          onChange={(e) => setPart(e.target.value)}
+        />
+        <small>
+          If you fill this in, the writer sticks to it. Leave it empty to use
+          everything the project says.
+        </small>
+      </label>
+      <button className="btn primary">Save</button>
+    </form>
+  );
+}
+export function ProjectForm({
+  project,
+  type,
+  jobs = [],
+  submit,
+  children,
+}: Obj) {
+  const mine = jobs.find(
+    (j: Obj) =>
+      same(j.company_name, project?.company_name || "") &&
+      same(j.role_title, project?.role_title || ""),
+  );
+  const [job, setJob] = useState(mine?.id || ""),
+    [isNew, setNew] = useState(!jobs.length || (!!project && !mine)),
+    [draft, setDraft] = useState<Obj>(project || {});
   const [p, P] = useState<Obj>(
     project || {
       id: crypto.randomUUID(),
@@ -91,11 +227,16 @@ export function ProjectForm({ project, type, submit, children }: Obj) {
       className="stack"
       onSubmit={(e) => {
         e.preventDefault();
+        const work = p.project_type === "professional",
+          chosen = isNew ? draft : jobs.find((j: Obj) => j.id === job) || {};
         submit({
           ...p,
+          ...Object.fromEntries(
+            facts.map((k) => [k, work ? chosen[k] || null : null]),
+          ),
           tech_stack: split(stack),
           impact: p.impact || null,
-          repo_url: p.project_type === "personal" ? p.repo_url || null : null,
+          repo_url: work ? null : p.repo_url || null,
         });
       }}
     >
@@ -115,13 +256,24 @@ export function ProjectForm({ project, type, submit, children }: Obj) {
       {["project_name", "description", "impact"].map((k) =>
         field(k, p[k], (v) => P({ ...p, [k]: v }), k !== "impact"),
       )}
+      <small>
+        {said(p)} words. Around 100 gives the writer enough for full bullets,
+        because it never adds anything you didn't write here.
+      </small>
       {field("tech_stack", stack, T)}
-      <div className="grid sm:grid-cols-2 gap-3">
-        {(p.project_type === "professional"
-          ? ["company_name", "role_title", "start_date", "end_date"]
-          : ["repo_url"]
-        ).map((k) => field(k, p[k], (v) => P({ ...p, [k]: v })))}
-      </div>
+      {p.project_type === "professional" ? (
+        <JobPicker
+          jobs={jobs}
+          value={job}
+          set={setJob}
+          isNew={isNew}
+          setNew={setNew}
+          draft={draft}
+          setDraft={setDraft}
+        />
+      ) : (
+        field("repo_url", p.repo_url, (v) => P({ ...p, repo_url: v }))
+      )}
       {children}
       <button className="btn primary">Save project</button>
     </form>
@@ -144,6 +296,7 @@ export function ProfileForm({ profile, submit, locked = false }: Obj) {
       values: values.join(", "),
     }));
   const [groups, G] = useState<Obj>({
+    jobs: p.jobs || [],
     base_skills: convert(p.base_skills),
     education: p.education,
     certifications: p.certifications,
@@ -161,6 +314,7 @@ export function ProfileForm({ profile, submit, locked = false }: Obj) {
         submit({
           ...p,
           ...(protect ? { password } : {}),
+          jobs: groups.jobs,
           education: groups.education,
           certifications: groups.certifications,
           base_skills: dict("base_skills"),
@@ -197,7 +351,8 @@ export function ProfileForm({ profile, submit, locked = false }: Obj) {
         P({ ...p, base_summary: v }),
       )}
       {Object.entries({
-        base_skills: "Base skills",
+        jobs: "Jobs",
+        base_skills: "Skills",
         education: "Education",
         certifications: "Certifications",
         other_sections: "Additional sections",
@@ -208,20 +363,36 @@ export function ProfileForm({ profile, submit, locked = false }: Obj) {
             <button
               type="button"
               className="link"
-              onClick={() => G({ ...groups, [k]: [...groups[k], {}] })}
+              onClick={() =>
+                G({
+                  ...groups,
+                  [k]: [
+                    ...groups[k],
+                    k === "jobs" ? { id: crypto.randomUUID() } : {},
+                  ],
+                })
+              }
             >
               <Plus />
               Add
             </button>
           </div>
+          {k === "education" && (
+            <p className="text-xs mt-1">
+              School years, such as 10th or 12th, are left off the resume once
+              there's a degree here.
+            </p>
+          )}
           {groups[k].map((r: Obj, i: number) => (
-            <div key={i} className="item flex gap-2">
+            <div key={r.id || i} className="item flex gap-2">
               <div className="grid sm:grid-cols-2 gap-2 flex-1">
-                {(k === "education"
-                  ? ["school", "degree", "location", "date"]
-                  : k === "certifications"
-                    ? ["name", "date"]
-                    : ["category", "values"]
+                {(k === "jobs"
+                  ? [...facts, "location"]
+                  : k === "education"
+                    ? ["school", "degree", "location", "date"]
+                    : k === "certifications"
+                      ? ["name", "date"]
+                      : ["category", "values"]
                 ).map((x) =>
                   field(
                     x,
@@ -233,7 +404,7 @@ export function ProfileForm({ profile, submit, locked = false }: Obj) {
                           n === i ? { ...a, [x]: v } : a,
                         ),
                       }),
-                    !["location", "date"].includes(x),
+                    !["location", "date", "start_date", "end_date"].includes(x),
                   ),
                 )}
               </div>
@@ -308,17 +479,46 @@ export function Library({
 }: Obj) {
   const [modal, M] = useState<Obj | null>(null),
     [user, U] = useState(""),
-    [q, Q] = useState(""),
-    [role, R] = useState<Obj>({});
+    [repos, setRepos] = useState<Obj[] | null>(null),
+    [picked, setPicked] = useState<string[]>([]),
+    [whose, W] = useState("all"),
+    [q, Q] = useState("");
   const profile = data.templates[0];
   const sample = data.active?.sample;
   const projects = data.projects.filter(
     (p: Obj) => !data.sample_ids.includes(p.id),
   );
+  const mine = (p: Obj) => !p.owner_id || p.owner_id === data.active_id,
+    owner = (p: Obj) =>
+      data.profiles.find((x: Obj) => x.id === p.owner_id)?.profile_name || "",
+    thin = (p: Obj) => said(p) < 60 || !p.impact;
   const work = projects.filter((p: Obj) => p.project_type === "professional");
-  const shown = projects.filter((v: Obj) =>
-    JSON.stringify(v).toLowerCase().includes(q.toLowerCase()),
-  );
+  const people: Obj[] = [
+      { id: "all", name: "Everyone" },
+      ...data.profiles
+        .filter((x: Obj) => !x.sample)
+        .map((x: Obj) => ({ id: x.id, name: x.profile_name })),
+      { id: "", name: "No owner" },
+    ]
+      .map((x) => ({
+        ...x,
+        count: projects.filter(
+          (p: Obj) => x.id === "all" || (p.owner_id || "") === x.id,
+        ).length,
+      }))
+      .filter((x) => x.id || x.count),
+    shown = projects.filter(
+      (v: Obj) =>
+        (whose === "all" || (v.owner_id || "") === whose) &&
+        JSON.stringify(v).toLowerCase().includes(q.toLowerCase()),
+    );
+  /** Where a work project goes on my resume. The server decides, so every screen agrees. */
+  const place = (p: Obj) => {
+    const at = data.places?.[p.id];
+    return at && jobLine(at)
+      ? `Goes under ${jobLine(at)}${at.guessed ? ", your most recent job" : ""}`
+      : "Goes under Projects, until your profile has a job";
+  };
   async function finish(msg: string) {
     await refresh();
     M(null);
@@ -330,24 +530,29 @@ export function Library({
       await finish("Your profile was updated");
     });
   }
-  function saveRole() {
-    const employment = { ...profile.employment };
-    if (Object.values(role).some((v: any) => v?.trim()))
-      employment[modal!.item.id] = role;
-    else delete employment[modal!.item.id];
-    saveProfile({ ...profile, employment });
-  }
   return (
     <>
       <div className="between mb-2">
         <h1>{hub ? "Project Hub" : "My profile"}</h1>
         {hub ? (
           <div className="row">
-            <button className="btn" onClick={() => M({ sync: true })}>
+            <button
+              className="btn"
+              disabled={!profile || sample}
+              onClick={() => {
+                setRepos(null);
+                setPicked([]);
+                M({ sync: true });
+              }}
+            >
               <Download />
-              GitHub
+              Import from GitHub
             </button>
-            <button className="btn primary" onClick={() => M({})}>
+            <button
+              className="btn primary"
+              disabled={!profile || sample}
+              onClick={() => M({})}
+            >
               <Plus />
               Add project
             </button>
@@ -361,8 +566,8 @@ export function Library({
       </div>
       <p className="mb-7">
         {hub
-          ? "Projects are shared across all profiles. Add a project once and both of you can use it."
-          : "Manage your personal information, skills and work history. Saved resumes keep their original details."}
+          ? "Everyone's projects, in one place. Every profile can open and use all of them. Only the person who added one can change it."
+          : "Your details, jobs and skills. Saved resumes keep the details they were made with."}
       </p>
       {hub ? (
         <section className="panel">
@@ -374,6 +579,18 @@ export function Library({
               Refresh
             </button>
           </div>
+          <div className="people" role="group" aria-label="Show projects from">
+            {people.map((x) => (
+              <button
+                key={x.id}
+                className={"chip " + (whose === x.id ? "on" : "")}
+                aria-pressed={whose === x.id}
+                onClick={() => W(x.id)}
+              >
+                {x.name} <small>{x.count}</small>
+              </button>
+            ))}
+          </div>
           <input
             className="field mb-3"
             placeholder="Search projects, companies or skills"
@@ -384,7 +601,9 @@ export function Library({
             <div className="blank">
               {q
                 ? "No matches found."
-                : "Add your first shared project or import from GitHub."}
+                : whose !== "all"
+                  ? "No projects added yet."
+                  : "Add your first shared project or import from GitHub."}
             </div>
           )}
           {shown.map((v: Obj) => (
@@ -392,28 +611,50 @@ export function Library({
               <span className="tile">
                 <Folder />
               </span>
-              <div className="flex-1">
-                <strong>{v.project_name}</strong>
+              <div className="flex-1 min-w-0 !whitespace-normal">
+                <strong className="row flex-wrap !gap-2">
+                  <button className="open" onClick={() => M({ view: v })}>
+                    {v.project_name}
+                  </button>
+                  {owner(v) && !mine(v) && (
+                    <span className="owner">From {owner(v)}</span>
+                  )}
+                  {thin(v) && (
+                    <span
+                      className="score mini low"
+                      title="Say what it does and what came of it, so it can be matched and written about"
+                    >
+                      Needs detail
+                    </span>
+                  )}
+                </strong>
                 <p>
-                  {[v.project_type, v.company_name, v.tech_stack.join(", ")]
+                  {[
+                    v.project_type === "professional" ? "Work" : "Personal",
+                    v.tech_stack.slice(0, 8).join(", "),
+                  ]
                     .filter(Boolean)
                     .join(" · ")}
                 </p>
               </div>
-              <button
-                className="icon"
-                aria-label="Edit shared project"
-                onClick={() => M({ item: v })}
-              >
-                <Pencil />
-              </button>
-              <button
-                className="icon"
-                aria-label="Delete shared project"
-                onClick={() => M({ item: v, delete: true })}
-              >
-                <Trash2 />
-              </button>
+              {profile && mine(v) && !sample && (
+                <>
+                  <button
+                    className="icon"
+                    aria-label={"Edit " + v.project_name}
+                    onClick={() => M({ item: v })}
+                  >
+                    <Pencil />
+                  </button>
+                  <button
+                    className="icon"
+                    aria-label={"Delete " + v.project_name}
+                    onClick={() => M({ item: v, delete: true })}
+                  >
+                    <Trash2 />
+                  </button>
+                </>
+              )}
             </div>
           ))}
           {sample && (
@@ -476,47 +717,66 @@ export function Library({
                 ))}
               </section>
               <section className="panel">
-                <h2>My work experience</h2>
+                <h2>My jobs</h2>
                 <p className="mt-2 mb-4">
-                  Set your own company, title and dates for each professional
-                  project. Blank fields use the shared defaults.
+                  Your work projects appear under these, newest first.
                 </p>
-                {!work.length && (
-                  <button className="link" onClick={() => go("hub")}>
-                    Add a professional project in Project Hub
-                  </button>
-                )}
-                {work.map((p: Obj) => {
-                  let v = profile.employment?.[p.id] || {};
-                  return (
+                {(profile.jobs || []).map((j: Obj) => (
+                  <div key={j.id} className="item">
+                    <strong>{jobLine(j)}</strong>
+                    <p>
+                      {work
+                        .filter(
+                          (p: Obj) =>
+                            profile.employment?.[p.id]?.job_id === j.id,
+                        )
+                        .map((p: Obj) => p.project_name)
+                        .join(", ") || "No projects yet"}
+                    </p>
+                  </div>
+                ))}
+                <button
+                  className="btn mt-3"
+                  onClick={() => M({ profile: true })}
+                >
+                  <Plus />
+                  Add or edit jobs
+                </button>
+              </section>
+              {work.length > 0 && (
+                <section className="panel mt-5">
+                  <h2>Where work projects go</h2>
+                  <p className="mt-2 mb-4">
+                    Any work project in the hub can go on your resume. It's
+                    listed under your most recent job unless you choose another
+                    one here.
+                  </p>
+                  {work.map((p: Obj) => (
                     <div key={p.id} className="item between">
                       <div>
-                        <strong>{p.project_name}</strong>
-                        <p>
-                          {[
-                            "company_name",
-                            "role_title",
-                            "start_date",
-                            "end_date",
-                          ]
-                            .map((k) => v[k] || p[k])
-                            .filter(Boolean)
-                            .join(" · ") || "No role details yet"}
-                        </p>
+                        <strong className="row flex-wrap !gap-2">
+                          <button
+                            className="open"
+                            onClick={() => M({ view: p })}
+                          >
+                            {p.project_name}
+                          </button>
+                          {!mine(p) && (
+                            <span className="owner">From {owner(p)}</span>
+                          )}
+                        </strong>
+                        <p>{place(p)}</p>
                       </div>
                       <button
                         className="btn"
-                        onClick={() => {
-                          R(v);
-                          M({ role: true, item: p });
-                        }}
+                        onClick={() => M({ role: true, item: p })}
                       >
-                        Edit my role
+                        Change job
                       </button>
                     </div>
-                  );
-                })}
-              </section>
+                  ))}
+                </section>
+              )}
               <div className="between mt-5">
                 <button className="link" onClick={create}>
                   <Plus />
@@ -539,51 +799,176 @@ export function Library({
         <Modal
           close={() => M(null)}
           title={
-            modal.delete
-              ? modal.profile
-                ? "Delete this profile?"
-                : "Delete for everyone?"
-              : modal.profile
-                ? "Edit my profile"
-                : modal.role
-                  ? "My role at " + modal.item.project_name
-                  : modal.sync
-                    ? "Import public repositories"
-                    : "Shared project"
+            modal.view
+              ? modal.view.project_name
+              : modal.delete
+                ? modal.profile
+                  ? "Delete this profile?"
+                  : "Delete for everyone?"
+                : modal.profile
+                  ? "Edit my profile"
+                  : modal.role
+                    ? "Where " + modal.item.project_name + " goes"
+                    : modal.sync
+                      ? "Import from GitHub"
+                      : modal.item
+                        ? "Edit project"
+                        : "Add a project"
           }
         >
-          {modal.sync ? (
-            <>
+          {modal.view ? (
+            <div className="stack !gap-4">
               <p>
-                Import up to 100 recent public repositories into the shared
-                Project Hub. Forks and existing links are skipped.
+                {modal.view.project_type === "professional"
+                  ? "Work project"
+                  : "Personal project"}
+                {" · "}
+                {owner(modal.view)
+                  ? `Added by ${owner(modal.view)}`
+                  : "No owner, so anyone can edit it"}
+                {jobLine(modal.view) && ` · ${jobLine(modal.view)}`}
               </p>
-              <input
-                className="field"
-                placeholder="GitHub username"
-                value={user}
-                onChange={(e) => U(e.target.value)}
-              />
-              <button
-                className="btn primary mt-4"
-                disabled={!user}
-                onClick={() =>
-                  run("Importing", async () => {
-                    let r = await api("sync/" + encodeURIComponent(user), {});
-                    await finish(r.added + " projects imported");
-                  })
-                }
+              <div>
+                <h4>What it does</h4>
+                <p className="!text-inherit">{modal.view.description}</p>
+              </div>
+              <div>
+                <h4>What came of it</h4>
+                <p className={modal.view.impact ? "!text-inherit" : ""}>
+                  {modal.view.impact || "Nothing added yet."}
+                </p>
+              </div>
+              <div>
+                <h4>Built with</h4>
+                <div className="needs">
+                  {modal.view.tech_stack.map((t: string) => (
+                    <span key={t}>{t}</span>
+                  ))}
+                </div>
+              </div>
+              {modal.view.repo_url && (
+                <a
+                  className="link"
+                  href={modal.view.repo_url}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  Repository ↗
+                </a>
+              )}
+              {profile &&
+                !sample &&
+                modal.view.project_type === "professional" && (
+                  <div>
+                    <h4>On your resume</h4>
+                    <p>{place(modal.view)}.</p>
+                  </div>
+                )}
+              {!sample && profile && (
+                <div className="row">
+                  {modal.view.project_type === "professional" && (
+                    <button
+                      className="btn"
+                      onClick={() => M({ role: true, item: modal.view })}
+                    >
+                      Change job
+                    </button>
+                  )}
+                  {mine(modal.view) && (
+                    <button
+                      className="btn"
+                      onClick={() => M({ item: modal.view })}
+                    >
+                      <Pencil />
+                      Edit project
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          ) : modal.sync ? (
+            <>
+              <form
+                className="row"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  run("Looking on GitHub", async () =>
+                    setRepos(await api("repos/" + encodeURIComponent(user))),
+                  );
+                }}
               >
-                Import projects
-              </button>
+                <input
+                  className="field !mt-0"
+                  placeholder="GitHub username"
+                  aria-label="GitHub username"
+                  value={user}
+                  onChange={(e) => U(e.target.value.trim())}
+                />
+                <button className="btn" disabled={!user}>
+                  Find
+                </button>
+              </form>
+              <p className="mt-3">
+                Choose up to 10. The app reads each README to describe what the
+                project does and what came of it. Check the result afterwards.
+              </p>
+              {repos?.map((r) => (
+                <label key={r.name} className="item row">
+                  <input
+                    type="checkbox"
+                    disabled={
+                      r.added ||
+                      (picked.length >= 10 && !picked.includes(r.name))
+                    }
+                    checked={r.added || picked.includes(r.name)}
+                    onChange={(e) =>
+                      setPicked(
+                        e.target.checked
+                          ? [...picked, r.name]
+                          : picked.filter((x) => x !== r.name),
+                      )
+                    }
+                  />
+                  <span className="min-w-0 !whitespace-normal">
+                    <strong>{r.title}</strong>{" "}
+                    <small>
+                      {r.added
+                        ? "Already imported"
+                        : [r.language, r.about].filter(Boolean).join(" · ")}
+                    </small>
+                  </span>
+                </label>
+              ))}
+              {repos && !repos.length && (
+                <p className="mt-3">No public repositories found.</p>
+              )}
+              {repos && repos.length > 0 && (
+                <button
+                  className="btn primary mt-4"
+                  disabled={!picked.length}
+                  onClick={() =>
+                    run("Reading the READMEs", async () => {
+                      const r = await api("repos", { names: picked });
+                      await finish(
+                        `${r.added} imported` +
+                          (r.empty.length
+                            ? `. Nothing to read in ${r.empty.join(", ")}`
+                            : ""),
+                      );
+                    })
+                  }
+                >
+                  Import {picked.length || ""}
+                </button>
+              )}
             </>
           ) : modal.delete ? (
             <>
               <p>
                 {modal.profile
-                  ? "Removing this profile will make its saved history inaccessible. Shared projects stay available."
+                  ? `This also deletes your ${data.sessions.length} saved resume${data.sessions.length === 1 ? "" : "s"}. Projects you added stay in the Project Hub. This can't be undone.`
                   : modal.item.project_name +
-                    " will be removed from the shared Project Hub for every profile. Saved drafts keep their existing project details."}
+                    " will be removed for everyone. Resumes that already use it keep it."}
               </p>
               <button
                 className="btn mt-4"
@@ -605,37 +990,21 @@ export function Library({
                   })
                 }
               >
-                Confirm deletion
+                Delete
               </button>
             </>
           ) : modal.role ? (
-            <form
-              className="stack"
-              onSubmit={(e) => {
-                e.preventDefault();
-                saveRole();
-              }}
-            >
-              <p>
-                Only your future resumes will use these details. Leave a field
-                blank to use the shared value.
-              </p>
-              {["company_name", "role_title", "start_date", "end_date"].map(
-                (k) => (
-                  <label key={k}>
-                    {captions[k]}
-                    <input
-                      className="field"
-                      maxLength={k.endsWith("date") ? 60 : 160}
-                      placeholder={modal.item[k] || "No shared value"}
-                      value={role[k] || ""}
-                      onChange={(e) => R({ ...role, [k]: e.target.value })}
-                    />
-                  </label>
-                ),
-              )}
-              <button className="btn primary">Save my role</button>
-            </form>
+            <JobForm
+              project={modal.item}
+              owner={mine(modal.item) ? "" : owner(modal.item)}
+              profile={profile}
+              submit={(body: Obj) =>
+                run("Saving", async () => {
+                  await api("roles", body);
+                  await finish("Saved");
+                })
+              }
+            />
           ) : modal.profile ? (
             <ProfileForm
               profile={profile}
@@ -645,15 +1014,16 @@ export function Library({
           ) : (
             <>
               <p className="mb-4">
-                Changes apply to everyone. Personal titles and dates can be set
-                in My profile.
+                Everyone can use this project. The more it says about what was
+                built and what came of it, the better it matches and reads.
               </p>
               <ProjectForm
                 project={modal.item}
+                jobs={profile?.jobs}
                 submit={(v: Obj) =>
                   run("Saving project", async () => {
                     await api("projects", v);
-                    await finish("Shared project saved");
+                    await finish("Project saved");
                   })
                 }
               />

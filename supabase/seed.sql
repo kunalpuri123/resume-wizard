@@ -1,4 +1,4 @@
-insert into public.projects (id,project_name,description,impact,tech_stack,project_type,repo_url,company_name,role_title,start_date,end_date) select id,project_name,description,impact,tech_stack,project_type,repo_url,company_name,role_title,start_date,end_date from jsonb_populate_recordset(null::public.projects, $seed$[
+insert into wizard_data.projects (id,project_name,description,impact,tech_stack,project_type,repo_url,company_name,role_title,start_date,end_date) select id,project_name,description,impact,tech_stack,project_type,repo_url,company_name,role_title,start_date,end_date from jsonb_populate_recordset(null::wizard_data.projects, $seed$[
   {
     "id": "763af707-e9a2-5aba-8b46-4fdb0c20cc18",
     "project_name": "Catalog search API",
@@ -175,7 +175,7 @@ insert into public.projects (id,project_name,description,impact,tech_stack,proje
     "end_date": null
   }
 ]$seed$::jsonb) on conflict do nothing;
-insert into public.resume_template (id,profile_name,personal_info,base_summary,base_skills,education,certifications,other_sections) select id,profile_name,personal_info,base_summary,base_skills,education,certifications,other_sections from jsonb_populate_recordset(null::public.resume_template, $seed$[
+insert into wizard_data.resume_template (id,profile_name,personal_info,base_summary,base_skills,education,certifications,other_sections) select id,profile_name,personal_info,base_summary,base_skills,education,certifications,other_sections from jsonb_populate_recordset(null::wizard_data.resume_template, $seed$[
   {
     "id": "ac4fdd15-55af-48af-a74e-1bfced092564",
     "profile_name": "default",

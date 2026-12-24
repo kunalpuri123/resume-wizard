@@ -14,10 +14,10 @@ import {
   Upload,
   FileInput,
   Layers,
-  BriefcaseBusiness,
   Check,
   LoaderCircle,
   X,
+  Zap,
   History as Clock,
   ArrowUpRight,
   ChartNoAxesColumn,
@@ -27,8 +27,20 @@ import {
   LogOut,
   ChevronsUpDown,
   WandSparkles,
+  Trash2,
 } from "lucide-react";
-import { api, Obj, Usage, History, Modal, Steps } from "./common";
+import {
+  api,
+  Obj,
+  Usage,
+  History,
+  Log,
+  Modal,
+  ModeSwitch,
+  Progress,
+  Steps,
+  useKept,
+} from "./common";
 import { Skills, Projects } from "./reviews";
 import { Library, ProfileForm } from "./library";
 import { Editor } from "./editor";
@@ -64,12 +76,34 @@ function Art() {
     </div>
   );
 }
-function Input({ data, run, start, go, switcher }: Obj) {
-  const [jd, set] = useState(""),
-    [skills, S] = useState(""),
-    [notes, N] = useState(""),
-    [toggle, T] = useState([false, false]),
+function Input({ data, s, run, start, next, go, switcher, mode }: Obj) {
+  const name = s?.id || "new",
+    [jd, set, forget] = useKept("jd-" + name, s?.raw_jd_text || ""),
+    [skills, S, forgetSkills] = useKept(
+      "extra-" + name,
+      s?.optional_skills_input || "",
+    ),
+    [notes, N, forgetNotes] = useKept(
+      "notes-" + name,
+      s?.optional_projects_input || "",
+    ),
+    [toggle, T] = useState([!!skills, !!notes]),
     [drag, D] = useState(false);
+  const changed =
+    !s ||
+    jd !== s.raw_jd_text ||
+    (toggle[0] ? skills : "") !== (s.optional_skills_input || "") ||
+    (toggle[1] ? notes : "") !== (s.optional_projects_input || "");
+  const instant = mode === "instant";
+  const begin = () =>
+    start({
+      raw_jd_text: jd,
+      optional_skills_input: toggle[0] ? skills : "",
+      optional_projects_input: toggle[1] ? notes : "",
+      mode,
+    }).then((ok: boolean) => {
+      if (ok) [forget, forgetSkills, forgetNotes].forEach((f) => f());
+    });
   const upload = useRef<HTMLInputElement>(null);
   const selected = data.templates[0];
   const parse = (file?: File) => {
@@ -85,10 +119,11 @@ function Input({ data, run, start, go, switcher }: Obj) {
     <>
       <div className="hero">
         <div>
-          <h1>Tailor your resume</h1>
+          <h1>{s ? "Job description" : "Tailor your resume"}</h1>
           <p>
-            Start with a job description to match your skills and projects to
-            the role.
+            {s
+              ? "Change it and analyze again. Your current draft is kept as an earlier version."
+              : "Start with a job description to match your skills and projects to the role."}
           </p>
         </div>
         <Art />
@@ -181,7 +216,7 @@ function Input({ data, run, start, go, switcher }: Obj) {
             />
           </label>
         )}
-        <footer className="between">
+        <footer className="between flex-wrap">
           {selected ? (
             <button
               className="profile text-left"
@@ -205,28 +240,41 @@ function Input({ data, run, start, go, switcher }: Obj) {
               Choose a profile
             </button>
           )}
-          <button
-            className="btn primary"
-            disabled={!selected || jd.trim().length < 10}
-            onClick={() =>
-              start({
-                raw_jd_text: jd,
-                optional_skills_input: toggle[0] ? skills : "",
-                optional_projects_input: toggle[1] ? notes : "",
-                profile_id: selected.id,
-              })
-            }
-          >
-            <Sparkles />
-            Analyze job description
-            <ArrowRight />
-          </button>
+          <div className="row flex-wrap justify-end">
+            {s && !changed && s.step > 0 && !instant ? (
+              <button className="btn primary" onClick={next}>
+                Next: skills
+                <ArrowRight />
+              </button>
+            ) : (
+              <button
+                className="btn primary"
+                disabled={!selected || jd.trim().length < 10}
+                title={
+                  s
+                    ? "Starts over from the job description. Your current draft stays under Earlier versions"
+                    : ""
+                }
+                onClick={begin}
+              >
+                {instant ? <Zap /> : <Sparkles />}
+                {instant
+                  ? s
+                    ? "Build it again"
+                    : "Build my resume"
+                  : s
+                    ? "Analyze again"
+                    : "Analyze job description"}
+                <ArrowRight />
+              </button>
+            )}
+          </div>
         </footer>
       </section>
       <div className="below between">
         <div className="row">
           <Layers />
-          Overleaf template <span>·</span> 1 page
+          Every project in the hub is considered, whoever added it
         </div>
         <button onClick={() => go("library")} className="link">
           Manage profile <ArrowUpRight />
@@ -241,24 +289,32 @@ export default function App() {
       sessions: [],
       projects: [],
       templates: [],
-      rates: [],
       profiles: [],
+      models: [],
+      sample_ids: [],
     }),
     [s, session] = useState<Obj | null>(null),
+    [at, go2] = useState(0),
     [page, nav] = useState("new"),
     [busy, B] = useState(""),
+    [saving, setSaving] = useState(false),
     [err, E] = useState(""),
     [menu, M] = useState(false),
     [dialog, show] = useState(""),
-    [notice, F] = useState("");
-  async function refresh() {
-    const home = await api("home");
+    [doomed, doom] = useState<Obj | null>(null),
+    [ready, setReady] = useState(false),
+    [notice, F] = useState(""),
+    [preferred, prefer] = useState("guided");
+  const viewing = useRef("");
+  /** 'fresh' asks the database, to see what someone else has added. */
+  async function refresh(fresh = false) {
+    const home = await api("home" + (fresh ? "?fresh=true" : ""));
     home.active = home.profiles.find((v: Obj) => v.id === home.active_id);
     set(home);
   }
   function flash(msg: string) {
     F(msg);
-    setTimeout(() => F(""), 2800);
+    setTimeout(() => F(""), 3600);
   }
   async function run(label: string, fn: () => Promise<any>) {
     if (busy) return;
@@ -268,19 +324,11 @@ export default function App() {
       return await fn();
     } catch (ex: any) {
       E(ex.message);
-      await refresh().catch(() => {});
-      if (
-        s &&
-        [
-          "Matching projects",
-          "Drafting and checking page fit",
-          "Updating shortlist",
-        ].includes(label)
-      ) {
-        await api("sessions/" + s.thread_id)
-          .then(receive)
+      refresh().catch(() => {});
+      if (s)
+        await api("sessions/" + s.id)
+          .then((r) => receive(r, true))
           .catch(() => {});
-      }
     } finally {
       B("");
     }
@@ -331,59 +379,137 @@ export default function App() {
     E("");
     M(false);
     nav(to);
+    viewing.current = "";
     session(null);
+    go2(0);
     show("");
     window.history.replaceState(null, "", "#" + to);
+    if (to === "hub" || to === "library") refresh(true).catch(() => {});
   }
-  function receive(r: Obj) {
+  const mode = s?.mode || preferred;
+  /** Hand the decisions to the agents or take them back, also while they are working. */
+  function decide(to: string) {
+    prefer(to);
+    localStorage.setItem("wizard-mode", to);
+    if (!s) return;
+    session({ ...s, mode: to });
+    api(`sessions/${s.id}/mode`, { mode: to })
+      .then((r) => viewing.current === r.id && receive(r, true))
+      .catch((e) => E(e.message));
+  }
+  function receive(r: Obj, stay = false) {
+    viewing.current = r.id;
     session(r);
+    if (!stay) go2(r.step);
     nav("session");
     M(false);
-    window.history.replaceState(null, "", "#" + r.thread_id);
+    window.history.replaceState(null, "", "#" + r.id);
   }
   function open(id: string) {
     run("Opening resume", async () => receive(await api("sessions/" + id)));
   }
   useEffect(() => {
-    refresh().catch((e) => E(e.message));
+    setReady(true);
+    prefer(localStorage.getItem("wizard-mode") || "guided");
+    refresh(true).catch((e) => E(e.message));
     const route = window.location.hash.substring(1);
     if (["new", "history", "library", "hub"].includes(route)) nav(route);
     else if (route) open(route);
   }, []);
+  // While the agents work, ask how far they are and show the result when they finish.
+  useEffect(() => {
+    if (!s?.running) return;
+    const id = s.id;
+    let live = true;
+    const t = setInterval(async () => {
+      const p = await api(`sessions/${id}/progress`).catch(() => null);
+      if (!live || !p) return;
+      if (p.running)
+        session((old) => (old?.id === id ? { ...old, ...p } : old));
+      else {
+        clearInterval(t);
+        const r = await api("sessions/" + id).catch(() => null);
+        if (!r || viewing.current !== id) return;
+        receive(r);
+        window.scrollTo(0, 0);
+        refresh().catch(() => {});
+      }
+    }, 800);
+    return () => {
+      live = false;
+      clearInterval(t);
+    };
+  }, [s?.id, s?.running]);
+  // A change shows at once. A moment later the page from the real files takes its place.
+  useEffect(() => {
+    if (!s?.proof?.quick) return;
+    const { id, rev } = s;
+    let live = true;
+    const t = setTimeout(async () => {
+      const p = await api(`sessions/${id}/page?rev=${rev}`).catch(() => null);
+      if (live && p?.proof)
+        session((old) =>
+          old && old.id === id && old.rev === p.rev
+            ? {
+                ...old,
+                behind: p.behind,
+                proof: p.proof,
+                report: { ...old.report, files: p.files },
+              }
+            : old,
+        );
+    }, 300);
+    return () => {
+      live = false;
+      clearTimeout(t);
+    };
+  }, [s?.id, s?.rev, s?.proof?.quick]);
+  /** Send a step to the server. Resolves to true when it was accepted. */
   function advance(label: string, path: string, body: Obj) {
-    run(label, async () => {
-      const result = await api(
-        "sessions" + (s ? "/" + s.thread_id + "/" + path : ""),
-        body,
-      ).catch(async (e) => {
-        if (!s) {
-          const h = await api("home");
-          const latest = h.sessions[0];
-          if (
-            latest?.status === "analyzing" &&
-            !data.sessions.some((v: Obj) => v.id === latest.id)
-          )
-            receive(await api("sessions/" + latest.id));
-        }
-        throw e;
-      });
-      receive(result);
-      await refresh();
+    return run(label, async () => {
+      receive(await api("sessions" + (s ? `/${s.id}/${path}` : ""), body));
       window.scrollTo(0, 0);
+      refresh().catch(() => {});
+      return true;
     });
   }
-  const status = s?.status,
-    step =
-      status === "hitl_1"
-        ? 1
-        : status === "hitl_2"
-          ? 2
-          : ["hitl_3", "exported"].includes(status)
-            ? 3
-            : 0;
+  /** Save a small change without covering the page. */
+  async function quiet(path: string, body: Obj) {
+    setSaving(true);
+    try {
+      receive(await api(`sessions/${s!.id}/${path}`, body), true);
+    } catch (ex: any) {
+      E(ex.message);
+    } finally {
+      setSaving(false);
+    }
+  }
+  function forget(v: Obj) {
+    doom(null);
+    if (s?.id === v.id) go("new");
+    set((old) => ({
+      ...old,
+      sessions: old.sessions.filter((x: Obj) => x.id !== v.id),
+    }));
+    api("sessions/" + v.id, undefined, "DELETE")
+      .then(() => flash("Resume deleted"))
+      .catch((e) => {
+        E(e.message);
+        refresh(true).catch(() => {});
+      });
+  }
   const context = {
     s,
+    mode,
+    fail: async (message: string) => {
+      E(message);
+      if (s)
+        await api("sessions/" + s.id)
+          .then((r) => receive(r, true))
+          .catch(() => {});
+    },
     advance,
+    quiet,
     run,
     data,
     refresh,
@@ -393,6 +519,14 @@ export default function App() {
     switcher,
     activate,
     go,
+    next: () => {
+      go2(at + 1);
+      window.scrollTo(0, 0);
+    },
+    step: (n: number) => {
+      go2(n);
+      window.scrollTo(0, 0);
+    },
     create: () => show("Create profile"),
   };
   const titles: Obj = {
@@ -400,7 +534,7 @@ export default function App() {
     library: "My profile",
     hub: "Project Hub",
     history: "My resumes",
-    session: s?.uq_agent_output?.jd_analysis?.role_title || "Tailoring session",
+    session: s?.job?.title || "Resume",
   };
   return (
     <div className={"shell " + (menu ? "toggle" : "")}>
@@ -463,14 +597,23 @@ export default function App() {
           </div>
           {data.sessions.length ? (
             data.sessions.slice(0, 6).map((v: Obj) => (
-              <button
-                key={v.id}
-                className={v.id === s?.thread_id ? "chosen" : ""}
-                onClick={() => open(v.id)}
-              >
-                <FileText />
-                <span className="truncate">{v.title}</span>
-              </button>
+              <div key={v.id} className="recentItem">
+                <button
+                  className={v.id === s?.id ? "chosen" : ""}
+                  onClick={() => open(v.id)}
+                >
+                  <FileText />
+                  <span className="truncate">{v.title}</span>
+                </button>
+                <button
+                  className="remove"
+                  title="Delete resume"
+                  aria-label={"Delete resume " + v.title}
+                  onClick={() => doom(v)}
+                >
+                  <Trash2 />
+                </button>
+              </div>
             ))
           ) : (
             <p>Your recently edited resumes will appear here.</p>
@@ -494,9 +637,11 @@ export default function App() {
             <span className="gem">✦</span>
             <div>
               <b>
-                {data.model === "gemini-3.1-flash-lite"
-                  ? "Gemini 3.1 Flash-Lite"
-                  : data.model || "Connecting…"}
+                {!data.storage
+                  ? "Connecting…"
+                  : data.models.length
+                    ? "AI is on"
+                    : "No AI key"}
               </b>
               <small>
                 <i />
@@ -521,6 +666,7 @@ export default function App() {
             <span>Workspace</span>
             <ChevronRight />
             <strong className="truncate">{titles[page]}</strong>
+            {saving && <small className="soon">Saving…</small>}
           </div>
           <button className="usageButton" onClick={() => show("Resume usage")}>
             <ChartNoAxesColumn />
@@ -529,14 +675,104 @@ export default function App() {
             <ChevronDown />
           </button>
         </header>
-        <div className={"content " + (step === 3 ? "wide" : "")}>
-          {["new", "session"].includes(page) && <Steps step={step} />}
-          {page === "new" && (
+        <div
+          className={
+            "content " +
+            (page === "session" && at === 3 && !s?.running ? "wide" : "")
+          }
+        >
+          {data.storage && data.stale !== false && (
+            <p className="warn mb-6">
+              The app was updated while it was running. Restart it to finish the
+              update: press Control-C in its terminal window, then start it
+              again.
+            </p>
+          )}
+          {["new", "session"].includes(page) && (
+            <Steps
+              step={page === "new" || s?.running ? (s?.step ?? 0) : at}
+              reached={s && !s.running ? s.step : -1}
+              open={go2}
+            />
+          )}
+          {ready &&
+            (page === "new" || (page === "session" && s)) &&
+            (at !== 3 || s?.running) && (
+              <ModeSwitch
+                mode={mode}
+                set={decide}
+                note={
+                  s?.running
+                    ? mode === "instant"
+                      ? "The agents decide everything. Switch to HITL and they stop at the next decision."
+                      : "They stop when it's your turn. Switch to Ultra-instant and they finish on their own."
+                    : mode === "guided"
+                      ? "The agents suggest. You decide on the skills and projects before anything is written."
+                      : at > 0
+                        ? "The agents take it from here. They keep what you ticked and chose, and decide the rest."
+                        : "The agents decide everything: which skills count, which projects suit the job best, and every line. You get the finished page."
+                }
+              />
+            )}
+          {s?.behind > 8 && (
+            <p className="warn mt-4">
+              The database can't be reached right now. Your latest changes are
+              safe in the running app, and it keeps trying to save them. Don't
+              close it yet.
+            </p>
+          )}
+          {ready && page === "new" && (
             <Input
               key={data.active_id || "none"}
               {...context}
-              go={go}
-              start={(p: Obj) => advance("Analyzing job description", "", p)}
+              s={null}
+              start={(p: Obj) =>
+                advance("Starting", "", {
+                  ...p,
+                  profile_id: data.active_id,
+                })
+              }
+            />
+          )}
+          {s && s.running && s.progress && (
+            <Progress progress={s.progress} instant={mode === "instant"} />
+          )}
+          {s && !s.running && s.problem && (
+            <div className="warn mt-4">
+              {s.problem}
+              {s.lighter &&
+                " You can try again in a bit, or go on with lighter models, which write and check less well."}
+              <div className="row flex-wrap mt-3">
+                <button
+                  className="btn"
+                  onClick={() => advance("Trying again", "retry", {})}
+                >
+                  Try again
+                </button>
+                {s.lighter && (
+                  <button
+                    className="btn"
+                    onClick={() =>
+                      advance("Continuing", "retry", { light: true })
+                    }
+                  >
+                    Continue with lighter models
+                  </button>
+                )}
+                <button className="link" onClick={() => show("What happened")}>
+                  What happened?
+                </button>
+              </div>
+            </div>
+          )}
+          {s && !s.running && s.notice && (
+            <p className="warn mt-4">{s.notice}</p>
+          )}
+          {s && !s.running && at === 0 && (
+            <Input
+              key={s.id}
+              {...context}
+              start={(p: Obj) => advance("Starting", "job", p)}
             />
           )}
           {page === "history" && (
@@ -548,7 +784,7 @@ export default function App() {
                   New resume
                 </button>
               </div>
-              <History {...context} sessions={data.sessions} />
+              <History {...context} sessions={data.sessions} forget={doom} />
             </>
           )}
           {(page === "library" || page === "hub") && (
@@ -558,44 +794,47 @@ export default function App() {
               hub={page === "hub"}
             />
           )}
-          {s && step === 1 && <Skills key={s.thread_id} {...context} />}
-          {s && step === 2 && (
-            <Projects
-              key={
-                s.thread_id +
-                JSON.stringify(s.extraction_agent_output) +
-                JSON.stringify(s.excluded_project_ids)
-              }
-              {...context}
-            />
+          {s && !s.running && at === 1 && s.step > 0 && (
+            <Skills key={s.id + s.updated} {...context} />
           )}
-          {s && step === 3 && <Editor key={s.thread_id} {...context} />}
-          {s && !step && (
-            <div className="panel">
-              <h2>{labelsFor(status)}</h2>
-              <p className="my-4">
-                Your previous work is saved. Retry to continue from this
-                checkpoint.
-              </p>
-              <button
-                className="btn primary"
-                onClick={() => advance("Resuming", "retry", {})}
-              >
-                Retry
-              </button>
-            </div>
+          {s && !s.running && at === 2 && s.step > 1 && (
+            <Projects key={s.id} {...context} />
+          )}
+          {s && !s.running && at === 3 && s.draft && (
+            <Editor key={s.id + s.drafted} {...context} />
           )}
         </div>
       </main>
+      {doomed && (
+        <Modal title="Delete this resume?" close={() => doom(null)}>
+          <p>
+            “{doomed.title}” and all its drafts will be deleted for good. Your
+            profile and projects stay.
+          </p>
+          <div className="row mt-5 justify-end">
+            <button className="btn" onClick={() => doom(null)}>
+              Keep it
+            </button>
+            <button className="btn danger" onClick={() => forget(doomed)}>
+              <Trash2 />
+              Delete resume
+            </button>
+          </div>
+        </Modal>
+      )}
       {dialog && (
-        <Modal title={dialog} close={() => show("")}>
+        <Modal
+          title={dialog}
+          close={() => show("")}
+          wide={["What happened", "Workspace details"].includes(dialog)}
+        >
           {dialog === "Create profile" ? (
             <ProfileForm submit={createProfile} />
           ) : dialog === "Switch profile" ? (
             <>
               <p className="mb-4">
-                Each profile has its own resumes, personal details and usage.
-                Everyone shares the Project Hub.
+                Each profile has its own resumes and personal details. Everyone
+                shares the Project Hub.
               </p>
               {target ? (
                 <form
@@ -671,37 +910,52 @@ export default function App() {
           ) : dialog === "Resume usage" ? (
             <>
               <Usage u={s?.usage} expanded />
-              <p>
-                USD per million tokens · ${data.rates[0]} input · $
-                {data.rates[1]} cached · ${data.rates[2]} output
-              </p>
+              {data.models.map((m: Obj) => (
+                <p key={m.name} className="text-xs">
+                  {m.name}
+                  {m.rates &&
+                    ` · $${m.rates[0]} input, $${m.rates[2]} output per million tokens`}
+                </p>
+              ))}
             </>
           ) : dialog === "Workspace details" ? (
             <>
-              <p>Model · {data.model}</p>
-              <p>Storage · {data.storage}</p>
-              <p>Renderer · {data.engine}</p>
-              <p className="mt-3">
-                The Overleaf layout uses your current profile. Add shared
-                projects once in Project Hub and manage your own details under
-                My profile.
+              <p>
+                AI models ·{" "}
+                {data.models.map((m: Obj) => m.name).join(", ") ||
+                  "none, using simple rules"}
               </p>
+              <p>Storage · {data.storage}</p>
+              <p>PDF maker · {data.engine}</p>
+              <h3 className="mt-5">Log</h3>
+              <Log />
             </>
+          ) : dialog === "What happened" ? (
+            <Log id={s?.id} />
           ) : (
             <ol className="list-decimal pl-5 space-y-4">
               <li>
-                Choose a resume profile and paste or upload a job description.
+                Paste a job description. One agent lists what the employer
+                screens for, another matches it to your projects with quotes as
+                proof.
               </li>
               <li>
-                Review the requirements. Confirm only skills you can
-                demonstrate.
+                Review the skills. Tick the gaps you really have, or add them
+                all.
               </li>
               <li>
-                Choose up to three work projects and two personal projects.
+                Check the suggested projects. They come from everyone in the
+                Project Hub. A work project goes under your most recent job
+                unless you change it.
               </li>
               <li>
-                Edit the filled template, review your usage and download a
-                one-page resume.
+                A writer drafts the page and two reviewers compare every line
+                with your projects. Edit it, then download the PDF or Word file.
+              </li>
+              <li>
+                The switch at the top says who decides. With HITL you approve
+                the skills and projects. With Ultra-instant the agents decide
+                everything. You can flip it at any time, also while they work.
               </li>
             </ol>
           )}
@@ -730,16 +984,5 @@ export default function App() {
         </div>
       )}
     </div>
-  );
-}
-function labelsFor(status: string) {
-  return (
-    (
-      {
-        analyzing: "Job analysis",
-        drafting: "Resume draft",
-        extracting: "Project selection",
-      } as Obj
-    )[status] + " paused"
   );
 }
