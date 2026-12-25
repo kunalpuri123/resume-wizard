@@ -16,6 +16,7 @@ from .setup import (
     store,
 )
 from unittest.mock import patch
+import httpx
 from docx import Document
 from pypdf import PdfReader
 from pydantic import ValidationError
@@ -268,6 +269,169 @@ class Teammates(unittest.TestCase):
         )
         ann.headers["x-wizard-session"] = again["token"]
         call(ann, root)
+
+
+def git(name):
+    return f"https://github.com/{name}"
+
+
+class OwnLinks(unittest.TestCase):
+    """A shared personal project shows each person's own link, never someone else's."""
+
+    def setUp(self):
+        self.asked = []
+
+        def head(url, **_):
+            self.asked.append(url)
+            if "offline" in url:
+                raise httpx.ConnectError("no internet")
+            return httpx.Response(404 if "private" in url else 200)
+
+        fake = patch("backend.main.httpx.head", head)
+        fake.start()
+        self.addCleanup(fake.stop)
+
+    def person(self, name, github):
+        info = agents.seed["template"]["personal_info"] | {"github": github}
+        return member(f"{name} {uuid.uuid4().hex[:6]}", personal_info=info)
+
+    def shared(self, owner, **changes):
+        p = WORK | dict(
+            id=str(uuid.uuid4()), project_type="personal", repo_url=git("ann/search")
+        )
+        p |= dict.fromkeys(("company_name", "role_title", "start_date", "end_date"))
+        p = call(owner, "projects", p | changes)
+        self.addCleanup(store.remove, "projects", p["id"])
+        return p
+
+    def links_in(self, c, root, s):
+        """Every address that can be clicked in the two files."""
+        out = []
+        for kind in ("pdf", "docx"):
+            r = call(c, root + "/edit", dict(draft=s["draft"], action=kind)).content
+            if kind == "pdf":
+                pages = render.pymupdf.open(stream=r)
+                out.append({x.get("uri", "") for page in pages for x in page.links()})
+            else:
+                rels = Document(io.BytesIO(r)).part.rels.values()
+                out.append({x.target_ref for x in rels if x.is_external})
+        return [{x for x in found if "/search" in x} for found in out]
+
+    def test_a_resume_shows_only_my_own_link(self):
+        ann, ann_id = self.person("Ann", git("ann"))
+        bob, bob_id = self.person("Bob", git("bob"))
+        p = self.shared(ann)
+        for c, pid, expected in (
+            (ann, ann_id, {git("ann/search")}),
+            (bob, bob_id, set()),
+        ):
+            root, s = start(c, pid, mode="instant")
+            self.assertIn(p["id"], [x["id"] for x in s["picks"]])
+            self.assertEqual(self.links_in(c, root, s), [expected] * 2)
+        # Bob adds his link later: the resume he already has shows it, Ann's stays as it is.
+        body = dict(project_ids=[p["id"]], repo_url=git("bob/search"))
+        self.assertEqual(call(bob, "links", body), {"doubt": ""})
+        s = call(bob, root)
+        self.assertEqual(s["picks"][0]["repo_url"], git("bob/search"))
+        self.assertEqual(self.links_in(bob, root, s), [{git("bob/search")}] * 2)
+        hub = next(x for x in call(bob, "home")["projects"] if x["id"] == p["id"])
+        self.assertEqual(hub["repo_url"], git("ann/search"))
+        self.assertEqual(call(ann, "home")["links"][p["id"]]["url"], git("ann/search"))
+        # It stays Bob's after the project leaves the hub, and in the versions he goes back to.
+        call(ann, "library/projects/" + p["id"], method="DELETE")
+        self.assertEqual(call(bob, root)["picks"][0]["repo_url"], git("bob/search"))
+
+    def test_going_back_to_an_old_version_keeps_my_link(self):
+        ann, _ = self.person("Ann", git("ann"))
+        bob, bob_id = self.person("Bob", git("bob"))
+        p = self.shared(ann)
+        root, s = start(bob, bob_id, mode="instant")
+        s = done(bob, call(bob, root + "/projects", choice("draft", s["picks"])))
+        call(bob, "links", dict(project_ids=[p["id"]], repo_url=git("bob/search")))
+        s = call(bob, f"{root}/restore/{s['versions'][0]['id']}", {})
+        self.assertEqual(self.links_in(bob, root, s), [{git("bob/search")}] * 2)
+
+    def test_the_app_knows_whose_link_is_missing(self):
+        ann, _ = self.person("Ann", git("ann"))
+        bob, _ = self.person("Bob", git("bob"))
+        p, work = self.shared(ann), self.shared(ann, **WORK, repo_url=None)
+        state = lambda c: call(c, "home")["links"].get(p["id"])
+        self.assertEqual(state(bob), dict(url="", none=False))
+        self.assertNotIn(work["id"], call(bob, "home")["links"])
+        call(bob, "links", dict(project_ids=[p["id"]], none=True))
+        self.assertEqual(state(bob), dict(url="", none=True))
+        call(bob, "links", dict(project_ids=[p["id"]], repo_url="github.com/bob/x.git"))
+        self.assertEqual(state(bob), dict(url=git("bob/x"), none=False))
+        call(bob, "links", dict(project_ids=[p["id"]]))
+        self.assertEqual(state(bob), dict(url="", none=False))
+        # The person who added it keeps the link on the project itself.
+        call(ann, "links", dict(project_ids=[p["id"]], repo_url=git("ann/new")))
+        self.assertEqual(state(ann)["url"], git("ann/new"))
+        self.assertEqual(
+            store.rows("projects", id=p["id"])[0]["repo_url"], git("ann/new")
+        )
+
+    def test_doubtful_links_need_a_yes(self):
+        ann, _ = self.person("Ann", git("ann"))
+        bob, _ = self.person("Bob", git("bob"))
+        p = self.shared(ann, repo_url=git("ann-other/search"))
+        link = lambda url, status=200, **more: call(
+            bob, "links", dict(project_ids=[p["id"]], repo_url=url, **more), status
+        )
+        for url in (git("ann/search"), git("Ann-Other/Search")):
+            self.assertRegex(link(url)["doubt"], "on Ann .*'s GitHub, not yours")
+        self.assertIn("doesn't open", link(git("bob/private"))["doubt"])
+        self.assertEqual(call(bob, "home")["links"][p["id"]]["url"], "")
+        self.assertEqual(link(git("bob/private"), sure=True)["doubt"], "")
+        self.assertEqual(link(git("bob/offline"))["doubt"], "")
+        # Only GitHub is ever asked, whatever address someone types.
+        self.asked.clear()
+        self.assertEqual(link("http://127.0.0.1/github.com/a/b")["doubt"], "")
+        self.assertEqual(link("https://gitlab.com/bob/search")["doubt"], "")
+        self.assertEqual(self.asked, [])
+        for bad in ("search", "javascript:alert(1)", git("bob"), "https://u:p@x.com/a"):
+            link(bad, 422)
+        self.assertEqual(
+            call(bob, "home")["links"][p["id"]]["url"], "https://gitlab.com/bob/search"
+        )
+
+    def test_who_can_add_a_link_to_what(self):
+        ann, _ = self.person("Ann", git("ann"))
+        p, work = self.shared(ann), self.shared(ann, **WORK, repo_url=None)
+        body = dict(project_ids=[p["id"]], repo_url=git("x/y"))
+        call(client(), "links", body, 403)
+        call(ann, "links", body | dict(project_ids=[str(uuid.uuid4())]), 404)
+        call(ann, "links", body | dict(project_ids=[work["id"]]), 422)
+        call(ann, "links", body | dict(project_ids=[p["id"], work["id"]]), 422)
+        call(ann, "links", body | dict(none=True), 422)
+
+    def test_a_job_and_a_link_keep_out_of_each_others_way(self):
+        ann, _ = self.person("Ann", git("ann"))
+        bob, _ = self.person("Bob", git("bob"))
+        p = self.shared(ann)
+        call(bob, "links", dict(project_ids=[p["id"]], repo_url=git("bob/search")))
+        for part in ("I did ranking.", ""):
+            call(bob, "roles", dict(project_id=p["id"], part=part))
+            self.assertEqual(
+                call(bob, "home")["links"][p["id"]]["url"], git("bob/search")
+            )
+        call(bob, "roles", dict(project_id=p["id"], part="I did ranking."))
+        call(bob, "links", dict(project_ids=[p["id"]]))
+        me = call(bob, "home")["templates"][0]
+        self.assertEqual(me["employment"][p["id"]]["part"], "I did ranking.")
+
+    def test_choosing_a_repository_includes_copies(self):
+        bob, _ = self.person("Bob", git("bob"))
+        repo = dict(description="", language="Go")
+        found = [
+            repo | dict(name=n, full_name="bob/" + n, html_url=git("bob/" + n), fork=f)
+            for n, f in (("own", False), ("copy", True))
+        ]
+        get = lambda *_, **__: httpx.Response(200, json=found)
+        with patch("backend.main.httpx.get", get):
+            names = lambda path: [r["title"] for r in call(bob, path)]
+            self.assertEqual(names("repos/bob"), ["own"])
+            self.assertEqual(names("repos/bob?forks=true"), ["own", "copy"])
 
 
 class Flow(unittest.TestCase):

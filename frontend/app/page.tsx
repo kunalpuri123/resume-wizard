@@ -43,6 +43,7 @@ import {
 } from "./common";
 import { Skills, Projects } from "./reviews";
 import { Library, ProfileForm } from "./library";
+import { LinkForm, LinkNotice, unlinked } from "./links";
 import { Editor } from "./editor";
 
 const sample = `Backend Engineer
@@ -304,11 +305,15 @@ export default function App() {
     [doomed, doom] = useState<Obj | null>(null),
     [ready, setReady] = useState(false),
     [notice, F] = useState(""),
+    [linking, link] = useState<Obj | null>(null),
     [preferred, prefer] = useState("guided");
   const viewing = useRef("");
+  const asked = useRef(0);
   /** 'fresh' asks the database, to see what someone else has added. */
-  async function refresh(fresh = false) {
-    const home = await api("home" + (fresh ? "?fresh=true" : ""));
+  async function refresh(fresh = false, path = "home") {
+    const turn = ++asked.current;
+    const home = await api(path + (fresh ? "?fresh=true" : ""));
+    if (turn !== asked.current) return; // A newer answer is on its way.
     home.active = home.profiles.find((v: Obj) => v.id === home.active_id);
     set(home);
   }
@@ -464,6 +469,30 @@ export default function App() {
       clearTimeout(t);
     };
   }, [s?.id, s?.rev, s?.proof?.quick]);
+  // Look for projects teammates have added while this page is open. "home?" keeps a sign-in that
+  // ran out from reloading the page under someone's hands. The next click takes care of it.
+  const idle = useRef(true);
+  idle.current = !busy && !saving;
+  useEffect(() => {
+    const t = setInterval(() => {
+      if (idle.current && document.visibilityState === "visible")
+        refresh(false, "home?").catch(() => {});
+    }, 45000);
+    return () => clearInterval(t);
+  }, []);
+  /** Save my own link to a project. Answers with the reason when the link looks doubtful. */
+  async function saveLink(body: Obj) {
+    let doubt = "";
+    await run("Saving", async () => {
+      doubt = (await api("links", body)).doubt;
+      if (doubt) return;
+      link(null);
+      if (s) receive(await api("sessions/" + s.id), true);
+      await refresh();
+      flash(body.none ? "Noted. You won't be asked again" : "Link saved");
+    });
+    return doubt;
+  }
   /** Send a step to the server. Resolves to true when it was accepted. */
   function advance(label: string, path: string, body: Obj) {
     return run(label, async () => {
@@ -528,6 +557,7 @@ export default function App() {
       window.scrollTo(0, 0);
     },
     create: () => show("Create profile"),
+    link,
   };
   const titles: Obj = {
     new: "New resume",
@@ -586,6 +616,14 @@ export default function App() {
               {titles[key]}
               {key === "history" && data.sessions.length > 0 && (
                 <small>{data.sessions.length}</small>
+              )}
+              {key === "library" && unlinked(data).length > 0 && (
+                <small
+                  className="count"
+                  title="Projects without your GitHub link"
+                >
+                  {unlinked(data).length}
+                </small>
               )}
             </button>
           ))}
@@ -687,6 +725,17 @@ export default function App() {
               update: press Control-C in its terminal window, then start it
               again.
             </p>
+          )}
+          {ready && page !== "library" && (
+            <LinkNotice
+              key={"links-" + data.active_id}
+              data={data}
+              link={link}
+              go={go}
+              none={(some: Obj[]) =>
+                saveLink({ project_ids: some.map((p) => p.id), none: true })
+              }
+            />
           )}
           {["new", "session"].includes(page) && (
             <Steps
@@ -822,6 +871,23 @@ export default function App() {
           </div>
         </Modal>
       )}
+      {linking && (
+        <Modal
+          title={
+            linking.owner_id === data.active_id
+              ? "My project link"
+              : "Add as my project"
+          }
+          close={() => link(null)}
+        >
+          <LinkForm
+            key={linking.id}
+            project={linking}
+            data={data}
+            save={saveLink}
+          />
+        </Modal>
+      )}
       {dialog && (
         <Modal
           title={dialog}
@@ -946,7 +1012,8 @@ export default function App() {
               <li>
                 Check the suggested projects. They come from everyone in the
                 Project Hub. A work project goes under your most recent job
-                unless you change it.
+                unless you change it. A personal one shows your own GitHub link,
+                which you add under My profile.
               </li>
               <li>
                 A writer drafts the page and two reviewers compare every line

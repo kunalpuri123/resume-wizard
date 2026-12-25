@@ -6,9 +6,11 @@ import {
   Download,
   UserRound,
   Folder,
+  Link as LinkIcon,
   X,
 } from "lucide-react";
 import { api, Obj, Modal, same, split } from "./common";
+import { LinkList } from "./links";
 const captions: Obj = {
   project_name: "Project name",
   description: "Description",
@@ -476,6 +478,7 @@ export function Library({
   hub,
   create,
   switcher,
+  link,
 }: Obj) {
   const [modal, M] = useState<Obj | null>(null),
     [user, U] = useState(""),
@@ -519,6 +522,14 @@ export function Library({
       ? `Goes under ${jobLine(at)}${at.guessed ? ", your most recent job" : ""}`
       : "Goes under Projects, until your profile has a job";
   };
+  /** My own link to a personal project. Editing one opens with it, never with someone else's. */
+  const own = (p: Obj) => data.links?.[p.id],
+    added = (p: Obj) => p.owner_id === data.active_id,
+    toEdit = (p: Obj) => (own(p) ? { ...p, repo_url: own(p).url } : p),
+    linkTo = (p: Obj) => {
+      M(null);
+      link(p);
+    };
   async function finish(msg: string) {
     await refresh();
     M(null);
@@ -607,7 +618,7 @@ export function Library({
             </div>
           )}
           {shown.map((v: Obj) => (
-            <div key={v.id} className="item row">
+            <div key={v.id} className="item row max-sm:flex-wrap">
               <span className="tile">
                 <Folder />
               </span>
@@ -618,6 +629,11 @@ export function Library({
                   </button>
                   {owner(v) && !mine(v) && (
                     <span className="owner">From {owner(v)}</span>
+                  )}
+                  {!added(v) && own(v)?.url && (
+                    <span className="score mini" title={own(v).url}>
+                      Your link is added
+                    </span>
                   )}
                   {thin(v) && (
                     <span
@@ -637,12 +653,22 @@ export function Library({
                     .join(" · ")}
                 </p>
               </div>
+              {!added(v) && !sample && own(v) && !own(v).url && (
+                <button
+                  className="btn max-sm:w-full"
+                  aria-label={`Add ${v.project_name} as my project`}
+                  onClick={() => linkTo(v)}
+                >
+                  <LinkIcon />
+                  Add as my project
+                </button>
+              )}
               {profile && mine(v) && !sample && (
                 <>
                   <button
                     className="icon"
                     aria-label={"Edit " + v.project_name}
-                    onClick={() => M({ item: v })}
+                    onClick={() => M({ item: toEdit(v) })}
                   >
                     <Pencil />
                   </button>
@@ -777,6 +803,11 @@ export function Library({
                   ))}
                 </section>
               )}
+              <LinkList
+                data={data}
+                link={linkTo}
+                open={(p: Obj) => M({ view: p })}
+              />
               <div className="between mt-5">
                 <button className="link" onClick={create}>
                   <Plus />
@@ -853,8 +884,28 @@ export function Library({
                   target="_blank"
                   rel="noreferrer"
                 >
-                  Repository ↗
+                  {mine(modal.view) || !owner(modal.view)
+                    ? "Repository"
+                    : `${owner(modal.view)}'s repository`}{" "}
+                  ↗
                 </a>
+              )}
+              {!sample && own(modal.view) && !added(modal.view) && (
+                <div>
+                  <h4>On your resume</h4>
+                  {own(modal.view).url ? (
+                    <a
+                      className="link"
+                      href={own(modal.view).url}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      Your link ↗
+                    </a>
+                  ) : (
+                    <p>Shown without a link, until you add your own.</p>
+                  )}
+                </div>
               )}
               {profile &&
                 !sample &&
@@ -874,10 +925,21 @@ export function Library({
                       Change job
                     </button>
                   )}
+                  {own(modal.view) && !added(modal.view) && (
+                    <button
+                      className="btn"
+                      onClick={() => linkTo(modal.view)}
+                    >
+                      <LinkIcon />
+                      {own(modal.view).url
+                        ? "Change your link"
+                        : "Add as my project"}
+                    </button>
+                  )}
                   {mine(modal.view) && (
                     <button
                       className="btn"
-                      onClick={() => M({ item: modal.view })}
+                      onClick={() => M({ item: toEdit(modal.view) })}
                     >
                       <Pencil />
                       Edit project

@@ -47,7 +47,7 @@ Code, not AI, fills in names, employers, job titles, dates, education, links and
 
 **Better bullets need more facts.** The writer never adds anything a project doesn't say, so a project of 40 words gives short bullets. Around 100 words work well: what it does, how it was tested and released, who uses it, who you worked with, and the numbers. **Select projects** points out the short ones and lets you add detail on the spot.
 
-**Speed.** Only the agents take time. Reading happens from a copy in memory, and changes are saved to the database a moment after the click. After an edit the app draws the page itself, and LibreOffice's page takes its place within about a second. If the database can't be reached for a while, a note says so and the app keeps trying. Another computer's changes to the hub show up when you open or reload the page.
+**Speed.** Only the agents take time. Reading happens from a copy in memory, and changes are saved to the database a moment after the click. After an edit the app draws the page itself, and LibreOffice's page takes its place within about a second. If the database can't be reached for a while, a note says so and the app keeps trying. Another computer's changes to the hub show up when you open or reload the page, or within about two minutes while it stays open.
 
 **Files.** LibreOffice turns the Word file into the PDF, so both match. The page is fitted by adjusting the spacing. If it still doesn't fit, the lines that bring the least for this job are left out and stay one click away. Both files are read back to confirm that names, dates, headings and every sentence are there. Without LibreOffice a built-in PDF maker is used, and Word may break lines differently.
 
@@ -56,6 +56,9 @@ Code, not AI, fills in names, employers, job titles, dates, education, links and
 - Everyone can open and use every project in the hub, whoever added it, in both modes and without extra steps. Only the person who added a project can change or delete it. A project without an owner can be changed by anyone.
 - A work project goes under your most recent job. **Change job** puts it under another one. A teammate's employer never appears on your resume, and the app keeps showing whose project it is.
 - While your profile has no jobs, work projects are listed under Projects.
+- A personal project shows your own link. The link of the person who added it stays in the hub and on their own resume. Click **Add as my project** in the hub, or open **My project links** in your profile, then paste your link or pick one of your GitHub repositories. Without a link of your own, the resume shows none. Saved resumes follow a link you add or change later.
+- When a teammate adds a personal project, a note in the app asks for your link. **I don't have one** ends it for that project, and **Later** hides it until you open the app again. You can use the project either way.
+- The app warns you when a link is on someone else's GitHub or doesn't open, and lets you save it anyway.
 - Profiles can have a password. Deleting a profile also deletes its resumes. There is no password recovery.
 
 ## Settings

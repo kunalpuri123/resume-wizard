@@ -95,15 +95,19 @@ class Job(Record):
 
 
 class Employment(Strict):
-    """Where a shared work project goes on this person's resume."""
+    """What is this person's own about a shared project: the job a work project goes under and
+    their part in it, or their link to a personal one."""
 
     job_id: str = ""
     part: str = Field(default="", max_length=600)
+    repo_url: str = ""
+    no_link: bool = False  # They said they don't have one, so the app stops asking.
     # Entries made before jobs existed keep their details here.
     company_name: Short = ""
     role_title: Short = ""
     start_date: str = Field(default="", max_length=60)
     end_date: str = Field(default="", max_length=60)
+    _check = field_validator("repo_url")(url)
 
 
 class Template(Record):
@@ -366,6 +370,15 @@ class Role(Strict):
     job_id: str = ""
     job: Job | None = None
     part: str = Field(default="", max_length=600)
+
+
+class OwnLink(Strict):
+    """My own link to a shared project. 'none': I don't have one. 'sure': save it despite a doubt."""
+
+    project_ids: list[str] = Field(min_length=1, max_length=500)
+    repo_url: str = Field(default="", max_length=500)
+    none: bool = False
+    sure: bool = False
 
 
 class Repos(Strict):

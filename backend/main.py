@@ -16,12 +16,14 @@ from .models import (
     Approval,
     Edit,
     JobText,
+    OwnLink,
     Project,
     Repos,
     Retry,
     Selection,
     Start,
     Switch,
+    url,
 )
 
 
@@ -196,6 +198,17 @@ def home(request: Request, fresh: bool = False):
             for p in mine
             if p["project_type"] == "professional"
         },
+        # This person's own link to each personal project, or that they said they have none.
+        links={
+            p["id"]: dict(
+                url=p["repo_url"] or "",
+                none=bool(
+                    ((active.get("employment") or {}).get(p["id"]) or {}).get("no_link")
+                ),
+            )
+            for p in mine
+            if p["project_type"] == "personal" and p["id"] not in agents.sample_ids
+        },
         models=[dict(name=m, rates=llm.rates(m)) for m in llm.in_use()],
         storage="Supabase" if store.remote else "Local SQLite",
         engine="LibreOffice" if render.office() else "Built-in",
@@ -237,6 +250,81 @@ def save_project(request: Request, p: Project):
     if p.project_type == "professional":
         profiles.place(pid, row)
     return row
+
+
+REPO = re.compile(r"https?://(?:www\.)?github\.com/([\w-]+)/([\w.-]+)", re.I)
+account = lambda link: (
+    m[1].casefold()
+    if (m := re.search(r"github\.com/([\w-]+)", link or "", re.I))
+    else ""
+)
+
+
+def tidy(link):
+    """The link as people paste it, made complete."""
+    link = link if "://" in link or not link else "https://" + link
+    try:
+        link = re.sub(r"\.git/?$", "", url(link))
+        fine = not link or "." in urlsplit(link).hostname
+    except ValueError:
+        fine = False
+    if not fine:
+        raise HTTPException(
+            422, "That isn't a complete link. Copy it from the browser."
+        )
+    if urlsplit(link).hostname in ("github.com", "www.github.com") and not REPO.match(
+        link
+    ):
+        raise HTTPException(
+            422,
+            "Use the link to the project itself, such as https://github.com/name/project.",
+        )
+    return link
+
+
+def doubt(pid, project, link):
+    """Why this link may not be the person's own, or may not open for whoever reads the resume."""
+    people = {p["id"]: p for p in store.rows("resume_template")}
+    git = {i: account(p["personal_info"].get("github")) for i, p in people.items()}
+    whose, adder = account(link), project.get("owner_id")
+    if whose and whose != git[pid]:
+        names = [people[i]["profile_name"] for i, g in git.items() if g == whose]
+        if adder != pid and whose == account(project.get("repo_url")):
+            names = [people[adder]["profile_name"]] if adder in people else ["someone"]
+        if names:
+            return f"This is on {names[0]}'s GitHub, not yours."
+    if repo := REPO.match(link):
+        try:
+            # Only ever GitHub's own address, whatever was typed.
+            r = httpx.head(
+                f"https://github.com/{repo[1]}/{repo[2]}",
+                timeout=8,
+                follow_redirects=True,
+            )
+        except httpx.HTTPError:
+            return ""
+        if r.status_code == 404:
+            return "This link doesn't open for other people. The repository may be private, or the address may have a typing mistake."
+    return ""
+
+
+@app.post("/api/links")
+def save_link(request: Request, body: OwnLink):
+    """My own link to shared personal projects. A doubtful one is only saved when I say so."""
+    pid = profiles.person(request)
+    found = {p["id"]: p for p in store.rows("projects")}
+    if not set(body.project_ids) <= set(found):
+        raise HTTPException(404, "This project is no longer in the hub.")
+    projects = [found[i] for i in dict.fromkeys(body.project_ids)]
+    link = tidy(body.repo_url)
+    if any(p["project_type"] != "personal" for p in projects):
+        raise HTTPException(422, "Work projects show your job instead of a link.")
+    if link and (body.none or len(projects) > 1):
+        raise HTTPException(422, "Add one link to one project at a time.")
+    if link and not body.sure and (why := doubt(pid, projects[0], link)):
+        return {"doubt": why}
+    profiles.set_link(pid, projects, link, body.none)
+    return {"doubt": ""}
 
 
 app.post("/api/templates")(profiles.save)
@@ -283,24 +371,31 @@ def github(path, **kw):
     return r
 
 
+def known_links(pid):
+    """Links that are in the hub, or that this person added to someone's project."""
+    own = profiles.load(pid)["employment"].values()
+    return {p["repo_url"] for p in agents.project_pool()} | {e["repo_url"] for e in own}
+
+
 @app.get("/api/repos/{name}")
-def repos(request: Request, name: str):
+def repos(request: Request, name: str, forks: bool = False):
     """Public repositories to choose from. Nothing is imported yet."""
-    profiles.person(request)
+    pid = profiles.person(request)
     if not re.fullmatch(r"[A-Za-z0-9-]{1,39}", name):
         raise HTTPException(422, "Enter your GitHub username.")
     found = github(f"users/{name}/repos", params={"sort": "updated", "per_page": 100})
-    known = {p["repo_url"] for p in agents.project_pool()}
+    known = known_links(pid)
     return [
         dict(
             name=r["full_name"],
             title=r["name"],
+            url=r["html_url"],
             about=r["description"] or "",
             language=r["language"] or "",
             added=r["html_url"] in known,
         )
         for r in found.json()
-        if not r["fork"]
+        if forks or not r["fork"]
     ]
 
 
@@ -308,7 +403,7 @@ def repos(request: Request, name: str):
 def import_repos(request: Request, body: Repos):
     """Read each README so the project says enough to be matched and written about."""
     pid = profiles.person(request)
-    known = {p["repo_url"] for p in agents.project_pool()}
+    known = known_links(pid)
 
     def one(name):
         repo = github("repos/" + name).json()

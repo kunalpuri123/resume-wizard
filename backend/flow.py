@@ -846,6 +846,20 @@ def load(id):
         s["notice"] = (
             "This resume was made with an earlier version. Analyze the job description again to continue."
         )
+        return s
+    return relink(s)
+
+
+def relink(s):
+    """Links follow the profile, so one added or changed later shows on saved resumes as well."""
+    me = store.rows("resume_template", id=s["profile_id"])
+    typed = {p["id"] for p in s.get("manual", [])}  # Written for this resume only.
+    old = [v.get("picks") for v in s.get("versions", [])]
+    for p in [p for some in (s.get("picks"), s.get("made"), *old) for p in some or []]:
+        if me and p.get("project_type") == "personal":
+            hub = store.rows("projects", id=p["id"])
+            if hub or p["id"] not in typed:
+                p["repo_url"] = profiles.my_link(me[0], (hub or [p])[0])
     return s
 
 

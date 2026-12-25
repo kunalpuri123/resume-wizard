@@ -66,6 +66,7 @@ The rules follow a guide to resumes for the big tech companies. The template and
 | Anyone could change or delete any project, and nobody knew who added it | Each project has an owner. Everyone can open and use it, only the owner can change it | Work can be shared without being damaged, and the app can show whose it is |
 | Another person's project showed the original employer unless you edited your role | It goes under your own most recent job, with a **Change job** link | A resume must never show a teammate's employer |
 | The hub showed a project's name, company and tools | Click a project to read it in full, and filter by person | People couldn't see each other's work |
+| A personal project showed the GitHub link of whoever added it, also on a teammate's resume | Each person has their own link to each project, or none. A note asks for it when a teammate adds a project. The link is read when a resume is opened, so saved resumes follow a change | A resume must never send a recruiter to someone else's GitHub |
 | GitHub import used the one-line repository description | It reads the README and says what the project does and what came of it | One line isn't enough to match or write about |
 
 For a while during this work, a teammate's work project had to be confirmed before it could be used. That went against the purpose of the hub, so it was removed.
@@ -97,12 +98,14 @@ For a while during this work, a teammate's work project had to be confirmed befo
 - The **ATS** tab works like the online scanners: how much of the ad's wording is on the page, and whether the job title, a location and a good length are there.
 - **Select projects** points out projects that say too little for full bullets and lets you add detail on the spot.
 - Profiles have a list of jobs, so several projects can sit under one job.
+- **My project links** in the profile lists every personal project in the hub with your own link to it. A number next to **My profile** counts the ones still missing.
+- An open page looks for new projects from teammates every 45 seconds.
 - After an update the page always loads fresh, and it says so when the server still needs a restart. Before, an old page could stay on screen.
 
 ### Logs and tests
 
 - `.data/logs/app.log` records every step, AI call, cost, failure and download. It is also under **Workspace details** in the app, and **What happened?** shows it for one resume. It holds no resume text, personal details or keys.
-- There were 7 tests, now there are 103. They run without the internet, with a scripted AI that lies on purpose to prove that false claims don't reach the page.
+- There were 7 tests, now there are 110. They run without the internet, with a scripted AI that lies on purpose to prove that false claims don't reach the page.
 
 ## Where things are
 
@@ -115,18 +118,18 @@ For a while during this work, a teammate's work project had to be confirmed befo
 | `backend/text.py` (new) | When two terms mean the same thing, and whether a quote is real |
 | `backend/llm.py` | The only door to the AI models: choosing, retrying, stopping, recording cost |
 | `backend/log.py` (new) | The log |
-| `backend/profiles.py` | Sign-in, passwords, and which job a project goes under |
+| `backend/profiles.py` | Sign-in, passwords, which job a project goes under, and whose link it shows |
 | `backend/render.py` | Layout, Word, PDF, fitting to one page, reading files back |
 | `backend/store.py` | Supabase or SQLite, the copy in memory, and saving behind the click |
 | `backend/main.py` | The web addresses the interface calls |
-| `frontend/app/` | `page` (main screen), `reviews` (skills and projects), `editor`, `library` (hub and profile), `common`, `ui.css` |
+| `frontend/app/` | `page` (main screen), `reviews` (skills and projects), `editor`, `library` (hub and profile), `links` (each person's own project links), `common`, `ui.css` |
 | `tests/` | `test_wizard` (what a person can do), `test_agents` (AI and its checks), `test_store` (saving), `test_supabase` (real database, rolled back), `scorecard` (rates real AI output, costs money) |
 
 `backend/templates/overleaf.pdf` is no longer used. The Word template next to it is.
 
 ### Web addresses
 
-- **New:** `/api/roles`, `/api/repos`, `/api/log`, and for a resume `/job`, `/mode`, `/page`, `/progress`, `/restore/{version}` and `DELETE`.
+- **New:** `/api/roles`, `/api/links`, `/api/repos`, `/api/log`, and for a resume `/job`, `/mode`, `/page`, `/progress`, `/restore/{version}` and `DELETE`.
 - **Changed:** `/retry` takes `{"light": true}` to go on with lighter models. Saving a project needs a signed-in profile.
 - **Gone:** `/api/sync/{name}`, replaced by `/api/repos`.
 
@@ -139,6 +142,8 @@ New columns in `wizard_data`, all added by `supabase/schema.sql`:
 | `projects` | `owner_id` | Who added the project |
 | `resume_template` | `jobs` | The person's jobs |
 | `tailoring_sessions` | `title`, `state` | The name in the list, and everything about the resume |
+
+Each person's own project links are in the existing `employment` column of `resume_template`, next to the job they chose for a project (`repo_url`, and `no_link` for "I don't have one"). They needed no change to the database. The person who added a project keeps their link in `projects.repo_url`.
 
 Older columns are still there but no longer used. Resumes made with the first version still open, but need **Analyze** once more.
 

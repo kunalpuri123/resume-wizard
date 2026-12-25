@@ -171,18 +171,52 @@ def set_role(request: Request, body: Role):
             job_id = body.job.id
         elif job_id and job_id not in {j.id for j in profile.jobs}:
             raise HTTPException(422, "Choose one of your own jobs.")
-        links = {k: v.model_dump() for k, v in profile.employment.items()}
-        if job_id or body.part:
-            links[body.project_id] = dict(job_id=job_id, part=body.part)
-        else:
-            links.pop(body.project_id, None)
-        saved = Template.model_validate(
-            profile.model_dump() | {"employment": links, "updated_at": store.now()}
-        ).model_dump()
-        store.put(
-            "resume_template", saved | {"password_hash": row.get("password_hash")}
-        )
+        return note_own(row, profile, [body.project_id], job_id=job_id, part=body.part)
+
+
+OWN_LINK = ("repo_url", "no_link")
+
+
+def note_own(row, profile, ids, **own):
+    """Save what is this person's own about these projects. A job and a link don't touch each other."""
+    notes = {k: v.model_dump() for k, v in profile.employment.items()}
+    for id in ids:
+        old = notes.pop(id, {})
+        # Choosing a job replaces the details that older entries kept in its place.
+        kept = {k: v for k, v in old.items() if (k in OWN_LINK) == ("job_id" in own)}
+        if any((kept | own).values()):
+            notes[id] = kept | own
+    saved = Template.model_validate(
+        profile.model_dump() | {"employment": notes, "updated_at": store.now()}
+    ).model_dump()
+    store.put("resume_template", saved | {"password_hash": row.get("password_hash")})
     return saved
+
+
+def set_link(pid, projects, link="", none=False):
+    """Save this person's own link to shared projects. The person who added a project keeps the
+    link on the project itself."""
+    with lock:
+        row = store.rows("resume_template", id=pid)[0]
+        for p in projects:
+            if p.get("owner_id") == pid and (p.get("repo_url") or "") != link:
+                store.put("projects", p | {"repo_url": link or None})
+        shared = link if any(p.get("owner_id") != pid for p in projects) else ""
+        note_own(
+            row,
+            Template.row(public(row)),
+            [p["id"] for p in projects],
+            repo_url=shared,
+            no_link=none,
+        )
+
+
+def my_link(profile, project):
+    """This person's own link to a project. Never the link of whoever added it."""
+    if profile["id"] in (project.get("owner_id"), DEMO):
+        return project.get("repo_url")
+    own = (profile.get("employment") or {}).get(project["id"]) or {}
+    return own.get("repo_url") or None
 
 
 def place(pid, project):
@@ -260,7 +294,7 @@ def as_mine(profile, project):
     'guessed' marks the last case, so the app can offer to change it."""
     p = project | {"part": "", "location": "", "guessed": False}
     if project["project_type"] != "professional":
-        return p
+        return p | {"repo_url": my_link(profile, project)}
     link = (profile.get("employment") or {}).get(project["id"]) or {}
     p["part"] = link.get("part", "")
     jobs = {j["id"]: j for j in profile.get("jobs") or []}

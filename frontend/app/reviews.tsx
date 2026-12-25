@@ -361,6 +361,7 @@ export function Projects({
   refresh,
   receive,
   mode,
+  link,
 }: Obj) {
   const agents = mode === "instant";
   const [steer, S] = useState(s.steering || ""),
@@ -433,11 +434,18 @@ export function Projects({
     });
   }
   /** The project as it is in the hub, when this person may change it. */
-  const editable = (p: Obj) =>
-    data.projects.find(
+  const editable = (p: Obj) => {
+    const found = data.projects.find(
       (x: Obj) =>
         x.id === p.id && (!x.owner_id || x.owner_id === data.active_id),
     );
+    return found && { ...found, repo_url: data.links?.[p.id]?.url || null };
+  };
+  /** A personal project that will be on the page without a link, though I may have one. */
+  const linkless = (p: Obj) => {
+    const mine = data.links?.[p.id];
+    return mine && !mine.url && !mine.none;
+  };
   function improve(body: Obj) {
     run("Saving project", async () => {
       await api("projects", body);
@@ -561,6 +569,14 @@ export function Projects({
                       </button>
                     </p>
                   )}
+                  {linkless(p) && (
+                    <p>
+                      Shown without a GitHub link.{" "}
+                      <button className="link" onClick={() => link(p)}>
+                        Add yours
+                      </button>
+                    </p>
+                  )}
                   {p.reason && <p className="mt-1 !text-inherit">{p.reason}</p>}
                   {p.covers.length > 0 && (
                     <p className="mt-1">
@@ -625,7 +641,7 @@ export function Projects({
                         target="_blank"
                         rel="noreferrer"
                       >
-                        Repository ↗
+                        Your link ↗
                       </a>
                     )}
                   </details>
