@@ -8,6 +8,13 @@ if "WIZARD_TEST_DIR" not in os.environ:
         WIZARD_TEST_DIR=folder.name,
         DATA_DIR=folder.name,
         WIZARD_ENV="/dev/null",
+        WIZARD_DATABASE_ENV="",
+        SUPABASE_MODE="",
+        SUPABASE_URL="",
+        SUPABASE_SERVICE_ROLE_KEY="",
+        SUPABASE_SECRET_KEY="",
+        SUPABASE_PUBLISHABLE_KEY="",
+        SUPABASE_JWKS_URL="",
         SOFFICE="off",
         **dict.fromkeys(
             "GEMINI_API_KEY OPENROUTER_API_KEY CHAT_URL CHAT_KEY SUPABASE_DB_HOST SUPABASE_DB_USER SUPABASE_DB_PASSWORD APP_PASSWORD GITHUB_TOKEN".split(),

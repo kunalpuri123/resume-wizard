@@ -6,7 +6,12 @@ export PYTHONDONTWRITEBYTECODE=1
 work="$PWD/../../work"
 if [[ -x "$work/env/bin/python" && -f "$work/local.env" && -x "$work/LibreOffice.app/Contents/MacOS/soffice" ]]; then
   python_bin="$work/env/bin/python"
-  if [[ ! -f .env ]]; then export WIZARD_ENV="$work/local.env"; fi
+  if [[ ! -f .env && -z "${WIZARD_ENV:-}" ]]; then
+    export WIZARD_ENV="$work/local.env"
+    if [[ -f "$work/supabase-live.env" && -z "${WIZARD_DATABASE_ENV:-}" ]]; then
+      export WIZARD_DATABASE_ENV="$work/supabase-live.env"
+    fi
+  fi
   export SOFFICE="$work/LibreOffice.app/Contents/MacOS/soffice"
   export DATA_DIR="$work/resumes"
 else

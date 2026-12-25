@@ -8,7 +8,8 @@ from pathlib import Path
 log = logging.getLogger("wizard")
 path = None
 SECRET = re.compile(
-    r"sk-[\w-]{12,}|AIza[\w-]{12,}|Bearer\s+\S+|[\w.+-]+@[\w-]+\.[\w.]+", re.I
+    r"AQ\.[\w-]{12,}|sb_(?:secret|publishable)_[\w-]{12,}|sk-[\w-]{12,}|AIza[\w-]{12,}|Bearer\s+\S+|[\w.+-]+@[\w-]+\.[\w.]+",
+    re.I,
 )
 
 
